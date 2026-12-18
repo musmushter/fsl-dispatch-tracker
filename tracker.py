@@ -238,6 +238,25 @@ def ms_to_central(ms):
     return dt.datetime.fromtimestamp(ms / 1000, ZONE).strftime("%I:%M %p")
 
 
+def houston_day_period(ms=None):
+    """Time-of-day label in Houston, Texas (America/Chicago):
+      - 05:00-11:59 -> 'Morning'
+      - 12:00-12:59 -> 'Noon'
+      - 13:00-17:59 -> 'Afternoon'
+      - 18:00-04:59 -> 'Night'
+    """
+    local_dt = (dt.datetime.fromtimestamp(ms / 1000, ZONE)
+                if ms is not None else dt.datetime.now(ZONE))
+    h = local_dt.hour
+    if 5 <= h < 12:
+        return "Morning"
+    if h == 12:
+        return "Noon"
+    if 13 <= h < 18:
+        return "Afternoon"
+    return "Night"
+
+
 # Salesforce FSL Gantt payloads encode SchedStartTime/SchedEndTime/PTA__c/
 # LastKnownLocationDate as the datetime's US-Central WALL CLOCK printed as if
 # it were UTC (validated 2026-09-04 against console ground truth).
@@ -749,6 +768,71 @@ def parse_wo_lightbox(body):
     m = WO_WTYPE_RE.search(txt)
     if m:
         out["work_type"] = m.group(1).strip()
+    return out
+
+
+def _extract_member_name(f, svc):
+    """Extract inline member/contact name if a Salesforce payload carries one."""
+    for k in ("Member_Name__c", "FSL_Member_Name__c", "Contact_Name__c", "ContactName"):
+        v = coerce_text(f.get(k))
+        if v:
+            return v
+    parent_fields = unwrap(svc.get("ParentFields")) if isinstance(svc, dict) else None
+    parent_contact = parent_fields.get("Contact") if isinstance(parent_fields, dict) else None
+    for obj in (unwrap(f.get("Contact")), unwrap(parent_contact)):
+        if isinstance(obj, dict):
+            nm = coerce_text(obj.get("Name"))
+            if nm:
+                return nm
+    return None
+
+
+def wo_enrich_targets(state, now, limit=2):
+    """Pick Work Order parent_ids needing lightbox enrichment (member name /
+    benefit / work type). Active followed services are prioritized BEFORE
+    recently cleared services so the Call ID column shows member names promptly;
+    once cached while active, cleared callbacks inherit the name for free."""
+    out = []
+    seen = set()
+
+    def _eligible(pid):
+        if not pid or pid in seen or pid in state.wo_cache:
+            return False
+        if now - state.wo_fetch.get(pid, 0) < 600000:
+            return False
+        return True
+
+    # Priority 1: active followed services
+    rids = {s["resource_id"] for s in state.services.values()
+            if not state.cleared(s) and not state.future_day(s)
+            and not state.is_external(s) and s.get("resource_id")}
+    for rid in sorted(rids):
+        if len(out) >= limit:
+            return out
+        svc = state.first_service(rid)
+        if not svc or (svc.get("call_type") or "").upper() == "RAP":
+            continue
+        pid = svc.get("parent_id")
+        if _eligible(pid):
+            seen.add(pid)
+            out.append(pid)
+
+    # Priority 2: recently cleared services (newest first)
+    if len(out) < limit:
+        cleared = [s for s in state.services.values()
+                   if s.get("cleared_at") and s.get("parent_id")
+                   and now - s["cleared_at"] <= 12 * 3600 * 1000
+                   and not state.is_external(s)
+                   and (s.get("call_type") or "").upper() != "RAP"]
+        cleared.sort(key=lambda s: s.get("cleared_at") or 0, reverse=True)
+        for s in cleared:
+            if len(out) >= limit:
+                break
+            pid = s["parent_id"]
+            if _eligible(pid):
+                seen.add(pid)
+                out.append(pid)
+
     return out
 
 
@@ -1548,6 +1632,7 @@ class State:
             "call_type": f.get("WO_Call_Type__c"),
             "work_type_id": coerce_text(f.get("WorkTypeId")),
             "subject": f.get("Subject"),
+            "member_name": _extract_member_name(f, svc) or rec.get("member_name"),
             "phone": f.get("Phone_Number__c"),
             "benefit": f.get("Member_Benefit_Level__c"),
             "vehicle": f.get("FSL_Member_Vehicle_Name__c"),
@@ -2183,7 +2268,7 @@ class State:
                 "cleared_ts": cleared_t,
                 "call_id": s.get("call_id"),
                 "canceled": s.get("status") == "Canceled",
-                "member_name": wo.get("member_name"),
+                "member_name": wo.get("member_name") or s.get("member_name"),
                 "phone": s.get("phone"),
                 "benefit": wo.get("benefit") or s.get("benefit"),
                 "work_type": (s.get("work_type")
@@ -2436,10 +2521,13 @@ class State:
                 if (trip and trip.get("completed") and trip.get("late"))
                 else None
             )
+            wo = (getattr(self, "wo_cache", None) or {}).get(svc.get("parent_id")) or {}
+            member_name = wo.get("member_name") or svc.get("member_name")
 
             row_obj = {
                 "driver": self.driver_name(rid),
                 "driver_phones": self.driver_phones(rid),
+                "member_name": member_name,
                 "member_phone": svc.get("phone"),
                 "resource_id": rid,
                 "sa_id": sa_id,
@@ -2504,6 +2592,7 @@ class State:
         return {
             "generated_at": now,
             "generated_central": ms_to_central(now),
+            "houston_period": houston_day_period(now),
             "last_data_age_s": (now - self.last_data_ts) / 1000 if self.last_data_ts else None,
             "alerts": list(alerts.values()),
             "rows": rows,
@@ -2586,6 +2675,320 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
         print("toast failed:", e, flush=True)
 
 
+# ---------------- Pure-Python QR Code (ISO/IEC 18004, Byte Mode, EC M) ------
+# Zero external dependencies: encodes shareable phone links (Versions 1..10,
+# up to 213 UTF-8 bytes) as crisp self-contained SVG with quiet zone so phones
+# scan reliably in both dark and light dashboard themes.
+_QR_GF_EXP = [1] * 512
+_QR_GF_LOG = [0] * 256
+_x = 1
+for _i in range(1, 255):
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+    _QR_GF_EXP[_i] = _x
+    _QR_GF_LOG[_x] = _i
+for _i in range(255, 512):
+    _QR_GF_EXP[_i] = _QR_GF_EXP[_i - 255]
+
+# Version -> (ec_cw_per_block, g1_blocks, g1_data_cw, g2_blocks, g2_data_cw, align_centers)
+_QR_VER_M = {
+    1:  (10, 1, 16, 0,  0, ()),
+    2:  (16, 1, 28, 0,  0, (6, 18)),
+    3:  (26, 1, 44, 0,  0, (6, 22)),
+    4:  (18, 2, 32, 0,  0, (6, 26)),
+    5:  (24, 2, 43, 0,  0, (6, 30)),
+    6:  (16, 4, 27, 0,  0, (6, 34)),
+    7:  (18, 4, 31, 0,  0, (6, 22, 38)),
+    8:  (22, 2, 38, 2, 39, (6, 24, 42)),
+    9:  (22, 3, 36, 2, 37, (6, 26, 46)),
+    10: (26, 4, 43, 1, 44, (6, 28, 50)),
+}
+
+_QR_MASKS = (
+    lambda r, c: (r + c) % 2 == 0,
+    lambda r, c: r % 2 == 0,
+    lambda r, c: c % 3 == 0,
+    lambda r, c: (r + c) % 3 == 0,
+    lambda r, c: (r // 2 + c // 3) % 2 == 0,
+    lambda r, c: (r * c) % 2 + (r * c) % 3 == 0,
+    lambda r, c: ((r * c) % 2 + (r * c) % 3) % 2 == 0,
+    lambda r, c: ((r + c) % 2 + (r * c) % 3) % 2 == 0,
+)
+
+
+def _qr_rs_ec(data, ec_len):
+    gen = [1]
+    for i in range(ec_len):
+        ng = [0] * (len(gen) + 1)
+        root = _QR_GF_EXP[i]
+        for j, c in enumerate(gen):
+            ng[j] ^= c
+            if c:
+                ng[j + 1] ^= _QR_GF_EXP[_QR_GF_LOG[c] + _QR_GF_LOG[root]]
+        gen = ng
+    rem = [0] * ec_len
+    for b in data:
+        factor = b ^ rem[0]
+        rem = rem[1:] + [0]
+        if factor:
+            lf = _QR_GF_LOG[factor]
+            for j, g in enumerate(gen[1:]):
+                if g:
+                    rem[j] ^= _QR_GF_EXP[lf + _QR_GF_LOG[g]]
+    return rem
+
+
+def _qr_bch(val, poly, shift):
+    rem = val << shift
+    msb = poly.bit_length() - 1
+    while rem.bit_length() - 1 >= msb:
+        rem ^= poly << (rem.bit_length() - 1 - msb)
+    return (val << shift) | rem
+
+
+def _qr_penalty(grid):
+    n = len(grid)
+    score = 0
+    for r in range(n):
+        run = 1
+        for c in range(1, n):
+            if grid[r][c] == grid[r][c - 1]:
+                run += 1
+            else:
+                if run >= 5:
+                    score += run - 2
+                run = 1
+        if run >= 5:
+            score += run - 2
+    for c in range(n):
+        run = 1
+        for r in range(1, n):
+            if grid[r][c] == grid[r - 1][c]:
+                run += 1
+            else:
+                if run >= 5:
+                    score += run - 2
+                run = 1
+        if run >= 5:
+            score += run - 2
+    for r in range(n - 1):
+        for c in range(n - 1):
+            v = grid[r][c]
+            if v == grid[r][c + 1] == grid[r + 1][c] == grid[r + 1][c + 1]:
+                score += 3
+    pat1 = (1, 0, 1, 1, 1, 0, 1, 0, 0, 0, 0)
+    pat2 = (0, 0, 0, 0, 1, 0, 1, 1, 1, 0, 1)
+    for r in range(n):
+        row = tuple(grid[r])
+        for c in range(n - 10):
+            sl = row[c:c + 11]
+            if sl == pat1 or sl == pat2:
+                score += 40
+    for c in range(n):
+        col = tuple(grid[r][c] for r in range(n))
+        for r in range(n - 10):
+            sl = col[r:r + 11]
+            if sl == pat1 or sl == pat2:
+                score += 40
+    dark = sum(sum(row) for row in grid)
+    k = abs(dark * 20 - n * n * 10) // (n * n)
+    return score + k * 10
+
+
+def make_qr_matrix(text):
+    """Encode UTF-8 text into a QR code module matrix (list of rows of 0/1)."""
+    payload = str(text or "").encode("utf-8")
+    ver = None
+    for v in range(1, 11):
+        ec_cw, g1b, g1d, g2b, g2d, _al = _QR_VER_M[v]
+        data_cap = g1b * g1d + g2b * g2d
+        cci_bits = 8 if v <= 9 else 16
+        if 4 + cci_bits + len(payload) * 8 <= data_cap * 8:
+            ver = v
+            break
+    if ver is None:
+        raise ValueError("QR payload too long (>213 UTF-8 bytes)")
+
+    ec_cw, g1b, g1d, g2b, g2d, aligns = _QR_VER_M[ver]
+    data_cap = g1b * g1d + g2b * g2d
+    cci_bits = 8 if ver <= 9 else 16
+
+    bits = []
+    def _push(val, width):
+        for i in range(width - 1, -1, -1):
+            bits.append((val >> i) & 1)
+
+    _push(0b0100, 4)                 # Byte mode
+    _push(len(payload), cci_bits)
+    for b in payload:
+        _push(b, 8)
+    cap_bits = data_cap * 8
+    _push(0, min(4, cap_bits - len(bits)))
+    while len(bits) % 8:
+        bits.append(0)
+    data_bytes = [
+        sum(bits[i + j] << (7 - j) for j in range(8))
+        for i in range(0, len(bits), 8)
+    ]
+    pad = (0xEC, 0x11)
+    pi = 0
+    while len(data_bytes) < data_cap:
+        data_bytes.append(pad[pi])
+        pi ^= 1
+
+    blocks, ecs, pos = [], [], 0
+    for count, dlen in ((g1b, g1d), (g2b, g2d)):
+        for _ in range(count):
+            blk = data_bytes[pos:pos + dlen]
+            pos += dlen
+            blocks.append(blk)
+            ecs.append(_qr_rs_ec(blk, ec_cw))
+
+    codewords = []
+    max_d = max(len(b) for b in blocks)
+    for i in range(max_d):
+        for b in blocks:
+            if i < len(b):
+                codewords.append(b[i])
+    for i in range(ec_cw):
+        for e in ecs:
+            codewords.append(e[i])
+
+    n = 17 + 4 * ver
+    base = [[0] * n for _ in range(n)]
+    func = [[False] * n for _ in range(n)]
+
+    def _set_func(r, c, val):
+        if 0 <= r < n and 0 <= c < n:
+            base[r][c] = 1 if val else 0
+            func[r][c] = True
+
+    def _finder(r0, c0):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                r, c = r0 + dr, c0 + dc
+                if 0 <= r < n and 0 <= c < n:
+                    in_outer = 0 <= dr <= 6 and 0 <= dc <= 6
+                    on_ring = dr in (0, 6) or dc in (0, 6)
+                    in_core = 2 <= dr <= 4 and 2 <= dc <= 4
+                    _set_func(r, c, in_outer and (on_ring or in_core))
+
+    _finder(0, 0)
+    _finder(0, n - 7)
+    _finder(n - 7, 0)
+
+    for r in aligns:
+        for c in aligns:
+            if (r == 6 and c == 6) or (r == 6 and c == n - 7) or (r == n - 7 and c == 6):
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    _set_func(r + dr, c + dc, max(abs(dr), abs(dc)) != 1)
+
+    for i in range(8, n - 8):
+        _set_func(6, i, i % 2 == 0)
+        _set_func(i, 6, i % 2 == 0)
+
+    # Reserve format areas + dark module
+    for i in range(9):
+        if i != 6:
+            _set_func(8, i, 0)
+            _set_func(i, 8, 0)
+    for i in range(8):
+        _set_func(8, n - 1 - i, 0)
+        _set_func(n - 1 - i, 8, 0)
+    _set_func(n - 8, 8, 1)
+
+    if ver >= 7:
+        vbits = _qr_bch(ver, 0x1F25, 12)
+        for i in range(18):
+            bit = (vbits >> i) & 1
+            a = n - 11 + (i % 3)
+            b = i // 3
+            _set_func(b, a, bit)
+            _set_func(a, b, bit)
+
+    stream = []
+    for cw in codewords:
+        for i in range(7, -1, -1):
+            stream.append((cw >> i) & 1)
+
+    idx = 0
+    up = True
+    col = n - 1
+    while col > 0:
+        if col == 6:
+            col -= 1
+        rows_iter = range(n - 1, -1, -1) if up else range(n)
+        for r in rows_iter:
+            for dc in (0, -1):
+                c = col + dc
+                if not func[r][c]:
+                    base[r][c] = stream[idx] if idx < len(stream) else 0
+                    idx += 1
+        col -= 2
+        up = not up
+
+    def _apply_format(g, mask_id):
+        # EC Level M = 0b00
+        fmt = _qr_bch((0b00 << 3) | mask_id, 0x537, 10) ^ 0x5412
+        tl = [(8, 0), (8, 1), (8, 2), (8, 3), (8, 4), (8, 5), (8, 7), (8, 8),
+              (7, 8), (5, 8), (4, 8), (3, 8), (2, 8), (1, 8), (0, 8)]
+        br = [(n - 1, 8), (n - 2, 8), (n - 3, 8), (n - 4, 8), (n - 5, 8),
+              (n - 6, 8), (n - 7, 8), (8, n - 8), (8, n - 7), (8, n - 6),
+              (8, n - 5), (8, n - 4), (8, n - 3), (8, n - 2), (8, n - 1)]
+        for i in range(15):
+            bit = (fmt >> (14 - i)) & 1
+            r1, c1 = tl[i]
+            r2, c2 = br[i]
+            g[r1][c1] = bit
+            g[r2][c2] = bit
+
+    best_grid, best_score = base, None
+    for mid, mfn in enumerate(_QR_MASKS):
+        g = [row[:] for row in base]
+        for r in range(n):
+            for c in range(n):
+                if not func[r][c] and mfn(r, c):
+                    g[r][c] ^= 1
+        _apply_format(g, mid)
+        sc = _qr_penalty(g)
+        if best_score is None or sc < best_score:
+            best_score = sc
+            best_grid = g
+    return best_grid
+
+
+def make_qr_svg(text, border=4):
+    """Render UTF-8 text as a crisp inline SVG QR code with white quiet zone."""
+    if not text:
+        return None
+    grid = make_qr_matrix(text)
+    n = len(grid)
+    vb = n + 2 * border
+    parts = []
+    for r, row in enumerate(grid):
+        y = r + border
+        c = 0
+        while c < n:
+            if row[c]:
+                start = c
+                while c < n and row[c]:
+                    c += 1
+                parts.append(f"M{start + border} {y}h{c - start}v1h-{c - start}z")
+            else:
+                c += 1
+    d = "".join(parts)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}" '
+        f'width="180" height="180" shape-rendering="crispEdges" role="img" '
+        f'aria-label="QR code">'
+        f'<rect width="100%" height="100%" fill="#ffffff"/>'
+        f'<path fill="#000000" d="{d}"/></svg>'
+    )
+
+
 # ---------------- share link (cloudflared quick tunnel) ----------------
 # A temporary public link to this dashboard, driven from the dashboard's own
 # Share button. cloudflared is a CHILD of this process, so stopping the tracker
@@ -2598,7 +3001,7 @@ $toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 # local=false and the dashboard hides the controls. cloudflared reaches this
 # server from 127.0.0.1, so a source-address test would be useless — the
 # Cloudflare-added headers are the only usable signal.
-SHARE: dict = {"proc": None, "url": None, "error": None, "started": None}
+SHARE: dict = {"proc": None, "url": None, "qr_svg": None, "error": None, "started": None}
 SHARE_LOCK = threading.Lock()
 
 
@@ -2636,8 +3039,17 @@ def share_command(cf):
 def _share_status_locked():
     proc = SHARE.get("proc")
     active = bool(proc) and proc.poll() is None
+    url = SHARE.get("url") if active else None
+    qr = SHARE.get("qr_svg") if (active and url) else None
+    if active and url and not qr:
+        try:
+            qr = make_qr_svg(url)
+            SHARE["qr_svg"] = qr
+        except Exception:
+            qr = None
     return {"active": active,
-            "url": SHARE.get("url") if active else None,
+            "url": url,
+            "qr_svg": qr,
             "error": SHARE.get("error"),
             "started": SHARE.get("started") if active else None}
 
@@ -2659,8 +3071,13 @@ def _share_reader(proc):
                 m = re.search(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com", line)
                 if m:
                     url = m.group(0)
+                    try:
+                        qr_svg = make_qr_svg(url)
+                    except Exception:
+                        qr_svg = None
                     with SHARE_LOCK:
                         SHARE["url"] = url
+                        SHARE["qr_svg"] = qr_svg
                     # Auto-copy newly generated share link on the local machine
                     try:
                         copy_to_system_clipboard(url)
@@ -2673,6 +3090,7 @@ def _share_reader(proc):
             code = proc.poll()
             SHARE["proc"] = None
             SHARE["url"] = None
+            SHARE["qr_svg"] = None
             SHARE["started"] = None
             if code not in (0, None):
                 SHARE["error"] = "cloudflared exited (%s): %s" % (
@@ -2686,7 +3104,7 @@ def share_start():
             return _share_status_locked()
         cf = share_cloudflared()
         if not cf:
-            return {"active": False, "url": None, "started": None,
+            return {"active": False, "url": None, "qr_svg": None, "started": None,
                     "error": "cloudflared not found (looked on PATH, then in "
                              "windows/tools/ and linux/tools/)"}
         cmd = share_command(cf)
@@ -2699,9 +3117,9 @@ def share_start():
                                  stdin=subprocess.DEVNULL,
                                  text=True, bufsize=1, **kwargs)
         except Exception as e:
-            return {"active": False, "url": None, "started": None,
+            return {"active": False, "url": None, "qr_svg": None, "started": None,
                     "error": "could not start cloudflared: %s" % e}
-        SHARE.update(proc=p, url=None, error=None, started=time.time())
+        SHARE.update(proc=p, url=None, qr_svg=None, error=None, started=time.time())
     threading.Thread(target=_share_reader, args=(p,), daemon=True).start()
     return share_status()
 
@@ -2709,7 +3127,7 @@ def share_start():
 def share_stop():
     with SHARE_LOCK:
         p = SHARE.get("proc")
-        SHARE.update(proc=None, url=None, error=None, started=None)
+        SHARE.update(proc=None, url=None, qr_svg=None, error=None, started=None)
     if p and p.poll() is None:
         try:
             p.terminate()
@@ -2719,7 +3137,7 @@ def share_stop():
                 p.kill()
         except Exception:
             pass
-    return {"active": False, "url": None, "started": None, "error": None}
+    return {"active": False, "url": None, "qr_svg": None, "started": None, "error": None}
 
 
 # A normal exit (Ctrl-C, quit) runs this; a systemd stop kills the whole cgroup,
@@ -3019,31 +3437,15 @@ async def run():
 
         async def wo_enrich_loop():
             """Fetch WO lightboxes (member name / benefit / work type) for
-            recently cleared services that lack them. 1 fetch / 22 s max,
-            same session discipline as the ETA fetch."""
+            active followed services first, then recently cleared services.
+            2 fetches / 22 s max, same session discipline as the ETA fetch."""
             while True:
                 await asyncio.sleep(22)
                 try:
                     if (now_ms() - state.last_data_ts) / 1000 > 600:
                         continue
                     now = now_ms()
-                    # two WO fetches per cycle for faster name backfill
-                    for _pass in range(2):
-                        job = None
-                        for s in state.services.values():
-                            if not s.get("cleared_at") or s.get("parent_id") is None:
-                                continue
-                            if now - s["cleared_at"] > 12 * 3600 * 1000:
-                                continue
-                            pid = s["parent_id"]
-                            if pid in state.wo_cache:
-                                continue
-                            if now - state.wo_fetch.get(pid, 0) < 600000:
-                                continue
-                            job = pid
-                            break
-                        if not job:
-                            break
+                    for job in wo_enrich_targets(state, now, limit=2):
                         state.wo_fetch[job] = now
                         body = await fetch_feed_via_page(
                             "/ACEContractorCommunity/apex/"
@@ -3654,11 +4056,29 @@ if __name__ == "__main__":
             if path == "/share":
                 # status of the public link, plus whether THIS client is on the
                 # machine (a tunneled viewer gets local=false and no controls)
+                local_req = not share_from_tunnel(self.headers)
                 st = share_status()
-                st["local"] = not share_from_tunnel(self.headers)
+                st["local"] = local_req
+                if not local_req:
+                    st["qr_svg"] = None
                 out = json.dumps(st).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            if path == "/share/qr.svg":
+                if share_from_tunnel(self.headers):
+                    self.send_error(403, "Forbidden")
+                    return
+                st = share_status()
+                if not (st.get("active") and st.get("qr_svg")):
+                    self.send_error(404, "No active share link")
+                    return
+                out = st["qr_svg"].encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "image/svg+xml; charset=utf-8")
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)

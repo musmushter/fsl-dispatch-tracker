@@ -263,14 +263,19 @@ on both platforms. It opens a small panel with Create link / Copy link / Close
 share:
 
   - the TRACKER starts a Cloudflare quick tunnel, shows the public
-    trycloudflare.com link, and automatically copies it to your clipboard as
-    soon as it is ready (Copy link re-copies it anytime);
+    trycloudflare.com link along with a scannable QR code for phones, and
+    automatically copies the link to your clipboard as soon as it is ready
+    (Copy link re-copies it anytime);
   - viewers opening the board over the share link always see individualized
     call cards optimized for phones (the main tracker also switches to
     individualized call cards at any window size smaller than full screen);
 
 MAPS ETA, ETA RISK, PRIORITY ORDER & ML LATENESS TRACKING
   - Light / Dark theme toggle in the header (persisted in localStorage).
+  - Houston, Texas time-of-day indicator at the top of the console (Morning /
+    Noon / Afternoon / Night, live in America/Chicago).
+  - Member name displayed in the Call ID column (and on call cards), auto-
+    enriched from Work Order lightboxes with active calls prioritized first.
   - Edit ETA button on every call row and card to set remaining minutes
     (POST /eta, persisted in etas.json).
   - Click-to-copy phone buttons for both member phone numbers and driver

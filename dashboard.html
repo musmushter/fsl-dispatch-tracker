@@ -164,7 +164,7 @@
   #drivertbl td:nth-child(10) { word-break: break-word; }
 
   #drivertbl th:nth-child(1),  #drivertbl td:nth-child(1)  { width: 10%; }  /* Driver + phone */
-  #drivertbl th:nth-child(2),  #drivertbl td:nth-child(2)  { width: 9%; }   /* Call + member phone */
+  #drivertbl th:nth-child(2),  #drivertbl td:nth-child(2)  { width: 10.5%; }/* Call + member name + phone */
   #drivertbl th:nth-child(3),  #drivertbl td:nth-child(3)  { width: 6.5%; } /* Type */
   #drivertbl th:nth-child(4),  #drivertbl td:nth-child(4)  { width: 6%; }   /* Status */
   #drivertbl th:nth-child(5),  #drivertbl td:nth-child(5)  { width: 6%; }   /* Movement */
@@ -172,7 +172,7 @@
   #drivertbl th:nth-child(7),  #drivertbl td:nth-child(7)  { width: 7.5%; } /* ETA + edit */
   #drivertbl th:nth-child(8),  #drivertbl td:nth-child(8)  { width: 8.5%; } /* Maps ETA */
   #drivertbl th:nth-child(9),  #drivertbl td:nth-child(9)  { width: 9%; }   /* Vehicle */
-  #drivertbl th:nth-child(10), #drivertbl td:nth-child(10) { width: 12.5%; }/* Address */
+  #drivertbl th:nth-child(10), #drivertbl td:nth-child(10) { width: 11%; }  /* Address */
   #drivertbl th:nth-child(11), #drivertbl td:nth-child(11) { width: 44px; } /* Dist */
   #drivertbl th:nth-child(12), #drivertbl td:nth-child(12) { width: 46px; } /* GPS age */
   #drivertbl th:nth-child(13), #drivertbl td:nth-child(13) { width: 9.5%; } /* Flags */
@@ -256,6 +256,51 @@
   #conn { font-size: 11px; padding: 2px 8px; border-radius: 9px; font-weight: 600; }
   .conn-ok  { background: var(--conn-ok-bg);  color: var(--conn-ok-fg); }
   .conn-bad { background: var(--conn-bad-bg); color: var(--conn-bad-fg); }
+
+  /* Houston, Texas time-of-day badge at top of console */
+  .tod-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 700; padding: 2px 10px;
+    border-radius: 999px; border: 1px solid var(--border);
+    letter-spacing: .2px; white-space: nowrap;
+  }
+  .tod-morning   { background: rgba(245, 166, 35, .18); color: #ffc35c; border-color: rgba(245, 166, 35, .45); }
+  .tod-noon      { background: rgba(250, 204, 21, .20); color: #fde047; border-color: rgba(250, 204, 21, .50); }
+  .tod-afternoon { background: rgba(88, 166, 255, .18); color: #79c0ff; border-color: rgba(88, 166, 255, .45); }
+  .tod-night     { background: rgba(147, 112, 219, .22); color: #c4b5fd; border-color: rgba(147, 112, 219, .50); }
+  [data-theme="light"] .tod-morning   { background: #fef3c7; color: #92400e; border-color: #f59e0b; }
+  [data-theme="light"] .tod-noon      { background: #fef9c3; color: #854d0e; border-color: #eab308; }
+  [data-theme="light"] .tod-afternoon { background: #dbeafe; color: #1e40af; border-color: #60a5fa; }
+  [data-theme="light"] .tod-night     { background: #ede9fe; color: #5b21b6; border-color: #a78bfa; }
+
+  .member-name {
+    font-size: 11.5px; color: var(--fg); opacity: .92;
+    line-height: 1.25; margin-top: 2px; word-break: break-word;
+  }
+  .card-member {
+    font-size: 11.5px; color: var(--fg); opacity: .88;
+    font-weight: 500; margin-top: 2px; line-height: 1.2; text-align: right;
+  }
+
+  .share-qr-wrap {
+    margin: 12px 0 6px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .share-qr-box {
+    background: #ffffff;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    box-shadow: 0 2px 10px rgba(0,0,0,.18);
+    line-height: 0;
+  }
+  .share-qr-box svg {
+    display: block;
+    width: 184px;
+    height: 184px;
+  }
 
   h2 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
   #clearedwrap td { color: var(--cleared-fg); }
@@ -417,6 +462,7 @@
 <h1>
   <span>FSL Dispatch Tracker <span style="color:var(--muted);font-size:11px">v3.2</span></span>
   <span id="conn" class="conn-bad">connecting</span>
+  <span id="houston-period" class="tod-badge" title="Current time of day in Houston, Texas (America/Chicago)"></span>
   <span class="header-actions">
     <button id="themebtn" class="repbtn" onclick="toggleTheme()" title="Switch light / dark theme">☀️ Light</button>
     <button id="bellbtn" class="repbtn" onclick="toggleAlerts()">🔔 Enable alerts</button>
@@ -507,11 +553,15 @@
 <div id="share" class="modal-panel" style="width:min(520px,94vw)">
   <h2>Share this board (Phone Mirroring)</h2>
   <div class="sethint">A temporary public link to this dashboard. Anyone with it can VIEW
-  the live board as individualized call cards — no install, no login. The link is automatically
-  copied to your clipboard once ready, and closes when the tracker stops.</div>
+  the live board as individualized call cards — no install, no login. Scan the QR code on
+  your phone or paste the link (auto-copied to clipboard once ready). Closes when the tracker stops.</div>
   <div id="sharestatus" class="sethint"></div>
   <div id="shareurlwrap" style="display:none">
     <input id="shareurl" readonly onclick="this.select()">
+    <div id="shareqrwrap" class="share-qr-wrap" style="display:none">
+      <div id="shareqr" class="share-qr-box" aria-label="QR code for shareable phone link"></div>
+      <div class="sethint" style="text-align:center; margin-top:6px">Scan with your phone camera to open the live board</div>
+    </div>
   </div>
   <div class="row-btns">
     <button id="sharecreate" class="abtn primary" onclick="createShare()">Create link</button>
@@ -573,6 +623,48 @@ function toggleTheme() {
   applyThemeBtn();
 }
 applyThemeBtn();
+
+// ---- Houston, Texas Time-of-Day Badge (Morning / Noon / Afternoon / Night) ----
+const TOD_META = {
+  Morning:   { icon: '🌅', cls: 'tod-morning' },
+  Noon:      { icon: '☀️', cls: 'tod-noon' },
+  Afternoon: { icon: '🌤️', cls: 'tod-afternoon' },
+  Night:     { icon: '🌙', cls: 'tod-night' },
+};
+function houstonPeriodForHour(h) {
+  if (h >= 5 && h < 12) return 'Morning';
+  if (h === 12) return 'Noon';
+  if (h >= 13 && h < 18) return 'Afternoon';
+  return 'Night';
+}
+function getHoustonClock(fallbackPeriod, fallbackTime) {
+  try {
+    const now = new Date();
+    const hourParts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago', hour: 'numeric', hourCycle: 'h23'
+    }).formatToParts(now);
+    const hp = hourParts.find(p => p.type === 'hour');
+    const hour = hp ? parseInt(hp.value, 10) % 24 : null;
+    const timeStr = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Chicago', hour: 'numeric', minute: '2-digit', hour12: true
+    }).format(now);
+    if (hour != null && !isNaN(hour)) {
+      return { period: houstonPeriodForHour(hour), timeStr };
+    }
+  } catch (e) {}
+  return { period: fallbackPeriod || 'Morning', timeStr: fallbackTime || '' };
+}
+function updateHoustonTimeOfDay(fallbackPeriod, fallbackTime) {
+  const el = document.getElementById('houston-period');
+  if (!el) return;
+  const info = getHoustonClock(fallbackPeriod, fallbackTime);
+  const meta = TOD_META[info.period] || TOD_META.Morning;
+  el.className = 'tod-badge ' + meta.cls;
+  el.textContent = meta.icon + ' ' + info.period + (info.timeStr ? ' · ' + info.timeStr + ' Houston' : ' · Houston');
+  return info.period;
+}
+updateHoustonTimeOfDay();
+setInterval(() => updateHoustonTimeOfDay(), 15000);
 
 // ---- Responsive Cards Mode (Req 3) ----
 // Phone share link (local === false) ALWAYS renders individualized call cards.
@@ -859,8 +951,10 @@ function render(s) {
   const ok = age != null && age < 90;
   conn.textContent = ok ? 'live' : 'no data ' + (age == null ? '–' : Math.round(age) + 's');
   conn.className = ok ? 'conn-ok' : 'conn-bad';
+  const curPeriod = updateHoustonTimeOfDay(s.houston_period, s.generated_central) || s.houston_period || '';
   document.getElementById('meta').textContent =
-    'Central ' + s.generated_central + ' | ' + (s.rows || []).length + ' active drivers | updated ' +
+    'Houston ' + s.generated_central + (curPeriod ? ' (' + curPeriod + ')' : '') +
+    ' | ' + (s.rows || []).length + ' active drivers | updated ' +
     new Date(s.generated_at).toLocaleTimeString() +
     (s.account_key ? ' | acct ' + String(s.account_key).slice(0, 8) : '');
   lastRows = s.rows || [];
@@ -1010,6 +1104,7 @@ function emitRow(r, tb, showTerrTag) {
     '<td>' +
       '<div><b>' + esc(r.call_id || '') + '</b>' +
       (r.chain_second ? ' <span class="mv mv-still" title="Second leg of a tow pair — its Dispatched status is stale bookkeeping">2nd</span>' : '') + '</div>' +
+      (r.member_name ? '<div class="member-name" title="Member: ' + esc(r.member_name) + '">' + esc(r.member_name) + '</div>' : '') +
       (mPhone ? '<div>' + mPhone + '</div>' : '') +
     '</td>' +
     '<td>' + esc(r.work_type || '') + '</td>' +
@@ -1068,8 +1163,11 @@ function emitCard(r, grid, showTerrTag) {
         '<div class="card-driver">' + esc(drvName) + '</div>' +
         (showTerrTag && r.group ? '<span class="terr-tag">' + esc(r.group) + '</span>' : '') +
       '</div>' +
-      '<div class="card-call">#' + esc(r.call_id || '') +
-        (r.chain_second ? ' <span class="mv mv-still">2nd</span>' : '') +
+      '<div style="text-align:right">' +
+        '<div class="card-call">#' + esc(r.call_id || '') +
+          (r.chain_second ? ' <span class="mv mv-still">2nd</span>' : '') +
+        '</div>' +
+        (r.member_name ? '<div class="card-member">' + esc(r.member_name) + '</div>' : '') +
       '</div>' +
     '</div>' +
 
@@ -1184,10 +1282,11 @@ async function copyReport(btn, r) {
   setTimeout(() => { btn.textContent = old; btn.classList.remove('copied'); }, 1500);
 }
 
-// ---- share link (public link to this board, auto-copy Req 6) ----
+// ---- share link (public link to this board, auto-copy Req 6 + QR code) ----
 let sharePoll = null;
 let pendingShareAutoCopy = false;
 let lastAutoCopiedUrl = null;
+let lastQrUrl = null;
 function toggleShare() {
   const p = document.getElementById('share');
   const b = document.getElementById('share-backdrop');
@@ -1206,6 +1305,8 @@ function toggleShare() {
 async function renderShare(j) {
   const st = document.getElementById('sharestatus');
   const wrap = document.getElementById('shareurlwrap');
+  const qrWrap = document.getElementById('shareqrwrap');
+  const qrBox = document.getElementById('shareqr');
   const bc = document.getElementById('sharecreate');
   const bcopy = document.getElementById('sharecopy');
   const bclose = document.getElementById('shareclose');
@@ -1215,6 +1316,9 @@ async function renderShare(j) {
                    + 'controls are not available here.';
     [bc, bcopy, bclose].forEach(b => b.style.display = 'none');
     wrap.style.display = 'none';
+    if (qrWrap) qrWrap.style.display = 'none';
+    if (qrBox) qrBox.innerHTML = '';
+    lastQrUrl = null;
     return;
   }
   st.style.color = j.error ? 'var(--red)' : '';
@@ -1224,22 +1328,38 @@ async function renderShare(j) {
   if (j.active && j.url) {
     document.getElementById('shareurl').value = j.url;
     wrap.style.display = '';
+    if (qrWrap && qrBox) {
+      if (j.qr_svg) {
+        if (lastQrUrl !== j.url) {
+          qrBox.innerHTML = j.qr_svg;
+          lastQrUrl = j.url;
+        }
+        qrWrap.style.display = '';
+      } else {
+        qrWrap.style.display = 'none';
+        qrBox.innerHTML = '';
+        lastQrUrl = null;
+      }
+    }
     if (pendingShareAutoCopy && j.url !== lastAutoCopiedUrl) {
       pendingShareAutoCopy = false;
       lastAutoCopiedUrl = j.url;
       const copied = await copyText(j.url);
       if (copied) {
         st.style.color = 'var(--green)';
-        st.textContent = 'Link is live & automatically copied to clipboard! Closing the tracker closes the link too.';
+        st.textContent = 'Link is live & automatically copied to clipboard! Scan the QR code or paste the link. Closing the tracker closes the link too.';
         bcopy.textContent = 'Copied ✓';
         bcopy.classList.add('copied');
         setTimeout(() => { bcopy.textContent = 'Copy link'; bcopy.classList.remove('copied'); }, 2500);
         return;
       }
     }
-    st.textContent = j.error ? j.error : 'Link is live. Closing the tracker closes the link too.';
+    st.textContent = j.error ? j.error : 'Link is live. Scan the QR code on your phone or copy the link. Closing the tracker closes the link too.';
   } else {
     wrap.style.display = 'none';
+    if (qrWrap) qrWrap.style.display = 'none';
+    if (qrBox) qrBox.innerHTML = '';
+    lastQrUrl = null;
     if (!j.active) lastAutoCopiedUrl = null;
     st.textContent = j.error ? j.error
       : (!j.active ? 'Not sharing.'

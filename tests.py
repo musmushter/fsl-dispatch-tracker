@@ -1825,6 +1825,115 @@ check("T55f Maps ETA column + ETA risk yellow glow + ML late flags",
       '<th>Maps ETA</th>' in _dash_html and 'eta-risk' in _dash_html
       and 'etaRiskPulse' in _dash_html and 'LATE ×' in _dash_html)
 
+# ---- T56: Member name in active rows & WO enrichment prioritization ----
+_st56 = m.State()
+_st56.ml = m.DriverEtaML(None)
+_now56 = m.now_ms()
+_sa56a = {'Id': '08pT56A', 'AppointmentNumber': 'SA-56A', 'D3_Call_ID__c': '560001',
+          'WorkType': 'Tow', 'Status': 'En Route', 'StatusCategory': 'En Route',
+          'WO_Call_Type__c': 'MEMBER', 'Phone_Number__c': '713-555-1111',
+          'ParentRecordId': '0WOT56A', 'LastModifiedDate': _now56 - 5*60000}
+_sa56b = {'Id': '08pT56B', 'AppointmentNumber': 'SA-56B', 'D3_Call_ID__c': '560002',
+          'WorkType': 'Battery Test', 'Status': 'Dispatched', 'StatusCategory': 'Dispatched',
+          'WO_Call_Type__c': 'MEMBER', 'Member_Name__c': 'Jane Doe',
+          'ParentRecordId': '0WOT56B', 'LastModifiedDate': _now56 - 3*60000}
+_sa56c = {'Id': '08pT56C', 'AppointmentNumber': 'SA-56C', 'D3_Call_ID__c': '560003',
+          'WorkType': 'Lockout', 'Status': 'Cleared', 'StatusCategory': 'Completed',
+          'WO_Call_Type__c': 'MEMBER', 'ParentRecordId': '0WOT56C',
+          'LastModifiedDate': _now56 - 60000}
+_st56.ingest_service({'Resource': '0HD56A', 'ResourceName': 'Driver A', 'Fields': {'s': 1, 'v': _sa56a}})
+_st56.ingest_service({'Resource': '0HD56B', 'ResourceName': 'Driver B', 'Fields': {'s': 1, 'v': _sa56b}})
+_st56.ingest_service({'Resource': '0HD56C', 'ResourceName': 'Driver C', 'Fields': {'s': 1, 'v': _sa56c}})
+_st56.services['08pT56C']['cleared_at'] = _now56 - 60000
+# Before wo_cache is filled: active services come BEFORE cleared services
+_targets56 = m.wo_enrich_targets(_st56, _now56, limit=2)
+check("T56a wo_enrich_targets prioritizes active followed services before cleared",
+      _targets56 == ['0WOT56A', '0WOT56B'], f"-> {_targets56}")
+# Once active WOs are cached, cleared WO is picked up next
+_st56.wo_cache['0WOT56A'] = {'member_name': 'JOHN SMITH', 'benefit': 'Premier'}
+_st56.wo_cache['0WOT56B'] = {'member_name': 'JANE DOE', 'benefit': 'Plus'}
+_targets56b = m.wo_enrich_targets(_st56, _now56, limit=2)
+check("T56b wo_enrich_targets falls through to cleared once active WOs cached",
+      _targets56b == ['0WOT56C'], f"-> {_targets56b}")
+_rows56 = {r['sa_id']: r for r in _st56.snapshot()['rows']}
+check("T56c active row exposes member_name from wo_cache",
+      _rows56['08pT56A']['member_name'] == 'JOHN SMITH', f"-> {_rows56['08pT56A']['member_name']}")
+_st56.wo_cache.pop('0WOT56B', None)
+_rows56b = {r['sa_id']: r for r in _st56.snapshot()['rows']}
+check("T56d active row falls back to inline Salesforce member_name",
+      _rows56b['08pT56B']['member_name'] == 'Jane Doe', f"-> {_rows56b['08pT56B']['member_name']}")
+check("T56e dashboard.html renders member_name in Call ID column and call cards",
+      'class="member-name"' in _dash_html and 'class="card-member"' in _dash_html
+      and 'r.member_name' in _dash_html)
+
+# ---- T57: Houston, Texas time-of-day (Morning / Noon / Afternoon / Night) ----
+_t57_cases = [
+    (0, 'Night'), (4, 'Night'), (5, 'Morning'), (8, 'Morning'), (11, 'Morning'),
+    (12, 'Noon'), (13, 'Afternoon'), (17, 'Afternoon'), (18, 'Night'), (23, 'Night'),
+]
+_t57_ok = True
+_t57_bad = []
+for _hr, _exp in _t57_cases:
+    _ts = int(dt.datetime(2026, 6, 15, _hr, 30, tzinfo=CH).timestamp() * 1000)
+    _got = m.houston_day_period(_ts)
+    if _got != _exp:
+        _t57_ok = False
+        _t57_bad.append((_hr, _got, _exp))
+check("T57a houston_day_period maps all 4 periods accurately in America/Chicago",
+      _t57_ok, f"-> mismatches={_t57_bad}")
+_snap57 = _st56.snapshot()
+check("T57b snapshot exposes houston_period",
+      _snap57.get('houston_period') in ('Morning', 'Noon', 'Afternoon', 'Night'),
+      f"-> {_snap57.get('houston_period')}")
+check("T57c dashboard.html displays Houston time-of-day badge at top of console",
+      'id="houston-period"' in _dash_html and 'America/Chicago' in _dash_html
+      and 'houstonPeriodForHour' in _dash_html)
+
+# ---- T58: QR code for shareable phone link ----
+_url58 = "https://bright-tow-dispatch-houston.trycloudflare.com"
+_mat58 = m.make_qr_matrix(_url58)
+_svg58 = m.make_qr_svg(_url58)
+check("T58a make_qr_matrix produces square binary matrix",
+      len(_mat58) >= 21 and all(len(row) == len(_mat58) for row in _mat58)
+      and all(v in (0, 1) for row in _mat58 for v in row),
+      f"-> {len(_mat58)}x{len(_mat58)}")
+check("T58b make_qr_svg produces self-contained SVG with white quiet zone",
+      isinstance(_svg58, str) and _svg58.startswith('<svg ') and 'fill="#ffffff"' in _svg58
+      and '<path fill="#000000"' in _svg58 and _svg58.endswith('</svg>'))
+# Verify share_status attaches qr_svg while active and clears it when stopped
+_fake58 = os.path.join(_TMP, f"t58_cf_{int(time.time()*1000)}.py")
+with open(_fake58, "w", encoding="utf-8") as _fh58:
+    _fh58.write(f"import sys, time\nprint('{_url58}', flush=True)\ntime.sleep(30)\n")
+_orig_cmd58 = m.share_command
+_orig_find58 = m.share_cloudflared
+try:
+    m.share_stop()
+    m.share_cloudflared = lambda: sys.executable
+    m.share_command = lambda cf: [sys.executable, _fake58]
+    m.share_start()
+    _st58 = m.share_status()
+    _t58 = time.time()
+    while not _st58.get("url") and time.time() - _t58 < 10:
+        time.sleep(0.1)
+        _st58 = m.share_status()
+    check("T58c share_status includes qr_svg for active share link",
+          _st58["active"] is True and _st58["url"] == _url58
+          and isinstance(_st58.get("qr_svg"), str) and '<svg ' in _st58["qr_svg"])
+    _st58_stop = m.share_stop()
+    check("T58d share_stop clears qr_svg",
+          _st58_stop["active"] is False and _st58_stop.get("qr_svg") is None)
+finally:
+    m.share_stop()
+    m.share_command = _orig_cmd58
+    m.share_cloudflared = _orig_find58
+    try:
+        os.remove(_fake58)
+    except OSError:
+        pass
+check("T58e dashboard.html renders share QR code inside Share modal",
+      'id="shareqrwrap"' in _dash_html and 'id="shareqr"' in _dash_html
+      and 'j.qr_svg' in _dash_html)
+
 
 # Summary LAST: any check placed after this point runs UNCOUNTED and the
 # reported total lies. T23/T24 used to sit below the old print position, so
