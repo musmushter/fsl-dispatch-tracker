@@ -3,6 +3,7 @@ state*.json
 events*.jsonl
 etas*.json
 roster*.json
+wo_cache*.json
 ml*.json
 tracker_stdout.log
 __pycache__/

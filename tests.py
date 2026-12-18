@@ -1856,6 +1856,7 @@ check("T55f Maps ETA column + ETA risk yellow glow + ML late flags",
 # ---- T56: Member name in active rows & WO enrichment prioritization ----
 _st56 = m.State()
 _st56.ml = m.DriverEtaML(None)
+_st56.wo_cache = {}
 _now56 = m.now_ms()
 _sa56a = {'Id': '08pT56A', 'AppointmentNumber': 'SA-56A', 'D3_Call_ID__c': '560001',
           'WorkType': 'Tow', 'Status': 'En Route', 'StatusCategory': 'En Route',
@@ -1869,28 +1870,66 @@ _sa56c = {'Id': '08pT56C', 'AppointmentNumber': 'SA-56C', 'D3_Call_ID__c': '5600
           'WorkType': 'Lockout', 'Status': 'Cleared', 'StatusCategory': 'Completed',
           'WO_Call_Type__c': 'MEMBER', 'ParentRecordId': '0WOT56C',
           'LastModifiedDate': _now56 - 60000}
+_sa56d = {'Id': '08pT56D', 'AppointmentNumber': 'SA-56D', 'D3_Call_ID__c': '560004',
+          'WorkType': 'Tire Change', 'Status': 'En Route', 'StatusCategory': 'En Route',
+          'WO_Call_Type__c': 'MEMBER', 'LastModifiedDate': _now56 - 2*60000}  # NO ParentRecordId
 _st56.ingest_service({'Resource': '0HD56A', 'ResourceName': 'Driver A', 'Fields': {'s': 1, 'v': _sa56a}})
 _st56.ingest_service({'Resource': '0HD56B', 'ResourceName': 'Driver B', 'Fields': {'s': 1, 'v': _sa56b}})
 _st56.ingest_service({'Resource': '0HD56C', 'ResourceName': 'Driver C', 'Fields': {'s': 1, 'v': _sa56c}})
+_st56.ingest_service({'Resource': '0HD56D', 'ResourceName': 'Driver D', 'Fields': {'s': 1, 'v': _sa56d}})
 _st56.services['08pT56C']['cleared_at'] = _now56 - 60000
-# Before wo_cache is filled: active services come BEFORE cleared services
-_targets56 = m.wo_enrich_targets(_st56, _now56, limit=2)
-check("T56a wo_enrich_targets prioritizes active followed services before cleared",
-      _targets56 == ['0WOT56A', '0WOT56B'], f"-> {_targets56}")
-# Once active WOs are cached, cleared WO is picked up next
-_st56.wo_cache['0WOT56A'] = {'member_name': 'JOHN SMITH', 'benefit': 'Premier'}
-_st56.wo_cache['0WOT56B'] = {'member_name': 'JANE DOE', 'benefit': 'Plus'}
-_targets56b = m.wo_enrich_targets(_st56, _now56, limit=2)
-check("T56b wo_enrich_targets falls through to cleared once active WOs cached",
-      _targets56b == ['0WOT56C'], f"-> {_targets56b}")
+# Active services needing names come BEFORE cleared services (and inline-named 08pT56B is skipped;
+# parentless 08pT56D falls back to ('sa', '08pT56D') instead of being dropped!)
+_targets56 = m.wo_enrich_targets(_st56, _now56, limit=4)
+check("T56a wo_enrich_targets prioritizes active WO + SA-fallback before cleared",
+      _targets56 == [('wo', '0WOT56A'), ('sa', '08pT56D'), ('wo', '0WOT56C')], f"-> {_targets56}")
+# Once active WOs/SAs are cached, only cleared WO remains
+_st56.wo_cache['0WOT56A'] = {'member_name': 'JOHN SMITH', 'benefit': 'Premier', 'fetched': _now56}
+_st56.wo_cache['08pT56D'] = {'member_name': 'MARÍA PEÑA', 'benefit': 'Plus', 'fetched': _now56}
+_targets56b = m.wo_enrich_targets(_st56, _now56, limit=4)
+check("T56b wo_enrich_targets falls through to cleared once active calls cached",
+      _targets56b == [('wo', '0WOT56C')], f"-> {_targets56b}")
 _rows56 = {r['sa_id']: r for r in _st56.snapshot()['rows']}
-check("T56c active row exposes member_name from wo_cache",
-      _rows56['08pT56A']['member_name'] == 'JOHN SMITH', f"-> {_rows56['08pT56A']['member_name']}")
-_st56.wo_cache.pop('0WOT56B', None)
-_rows56b = {r['sa_id']: r for r in _st56.snapshot()['rows']}
+check("T56c active row exposes member_name from wo_cache (WO and SA-fallback)",
+      _rows56['08pT56A']['member_name'] == 'JOHN SMITH'
+      and _rows56['08pT56D']['member_name'] == 'MARÍA PEÑA',
+      f"-> A={_rows56['08pT56A']['member_name']} D={_rows56['08pT56D']['member_name']}")
 check("T56d active row falls back to inline Salesforce member_name",
-      _rows56b['08pT56B']['member_name'] == 'Jane Doe', f"-> {_rows56b['08pT56B']['member_name']}")
-check("T56e dashboard.html renders member_name in Call ID column and call cards",
+      _rows56['08pT56B']['member_name'] == 'Jane Doe', f"-> {_rows56['08pT56B']['member_name']}")
+# Regression: delta update lacking ParentRecordId must NEVER clobber existing parent_id
+_sa56a_delta = dict(_sa56a)
+_sa56a_delta.pop('ParentRecordId', None)
+_st56.ingest_service({'Resource': '0HD56A', 'ResourceName': 'Driver A', 'Fields': {'s': 2, 'v': _sa56a_delta}})
+_rows56_after = {r['sa_id']: r for r in _st56.snapshot()['rows']}
+check("T56e delta without ParentRecordId preserves parent_id and member_name",
+      _st56.services['08pT56A']['parent_id'] == '0WOT56A'
+      and _rows56_after['08pT56A']['member_name'] == 'JOHN SMITH',
+      f"-> pid={_st56.services['08pT56A'].get('parent_id')} name={_rows56_after['08pT56A']['member_name']}")
+# Regression: parse_wo_lightbox handles HTML entities (O&#39;Connor), Spanish accents, & rejects field labels
+_lb_ent = "<td>Contact</td><td><a href='/003x'>Se&#225;n O&#39;Connor</a></td><td>Work Type</td><td>Tow</td>"
+_lb_acc = "<td>Contact Name</td><td>Jos\u00e9 Garc\u00eda-Pe\u00f1a</td>"
+_lb_empty = "<td>Contact</td><td></td><td>Account</td><td>AAA Houston</td><td>0WO2R0000099999AAA</td>"
+check("T56f parse_wo_lightbox decodes HTML entities & accented Houston names, rejects blank field labels",
+      m.parse_wo_lightbox(_lb_ent).get('member_name') == "Seán O'Connor"
+      and m.parse_wo_lightbox(_lb_acc).get('member_name') == "José García-Peña"
+      and m.parse_wo_lightbox(_lb_empty).get('member_name') is None
+      and m.parse_wo_lightbox(_lb_empty).get('parent_id') == '0WO2R0000099999AAA',
+      f"-> ent={m.parse_wo_lightbox(_lb_ent)} acc={m.parse_wo_lightbox(_lb_acc)} empty={m.parse_wo_lightbox(_lb_empty)}")
+# Regression: transient fetch failure retries after 45s (not 10m); sibling call_id shares member_name
+_st56.wo_fetch['0WOT56C'] = (_now56 - 60000, False)
+check("T56g transient fetch failure retries after 45s instead of 10m lockout",
+      m._wo_fetch_due(_st56.wo_fetch, '0WOT56C', _now56) is True)
+_st56.wo_fetch['0WOT56C'] = (_now56 - 60000, True)
+check("T56h genuine HTML miss backs off for 10m",
+      m._wo_fetch_due(_st56.wo_fetch, '0WOT56C', _now56) is False)
+# Sibling service with same call_id inherits member_name even without its own parent_id
+_sa56a2 = {'Id': '08pT56A2', 'AppointmentNumber': 'SA-56A2', 'D3_Call_ID__c': '560001',
+           'WorkType': 'Tow', 'Status': 'Dispatched', 'StatusCategory': 'Dispatched',
+           'WO_Call_Type__c': 'MEMBER', 'LastModifiedDate': _now56 - 1*60000}
+_st56.ingest_service({'Resource': '0HD56A2', 'ResourceName': 'Driver A2', 'Fields': {'s': 1, 'v': _sa56a2}})
+check("T56i sibling/tow-pair leg inherits cached member_name via call_id",
+      _st56._resolve_member_name(_st56.services['08pT56A2']) == 'JOHN SMITH')
+check("T56j dashboard.html renders member_name in Call ID column and call cards",
       'class="member-name"' in _dash_html and 'class="card-member"' in _dash_html
       and 'r.member_name' in _dash_html)
 

@@ -12,6 +12,7 @@ console itself already received.
 """
 import asyncio
 import datetime as dt
+import html as _html
 import os
 from zoneinfo import ZoneInfo
 import json
@@ -71,6 +72,7 @@ def account_paths(key):
         "etas":    BASE + f"/etas{sfx}.json",
         "settings":BASE + f"/settings{sfx}.json",
         "roster":  BASE + f"/roster{sfx}.json",
+        "wo_cache":BASE + f"/wo_cache{sfx}.json",
         "ml":      BASE + f"/ml{sfx}.json",
     }
 EVENTS_FILE = BASE + r"/events.jsonl"
@@ -750,60 +752,112 @@ def parse_eta_from_feed(body, ref_epoch_ms):
     return best
 
 
-WO_CONTACT_RE = re.compile(r"Contact(?:\s*\|)+\s*([A-Za-z .,'-]{3,60}?)\s*(?:\||$)")
-WO_BENEFIT_RE = re.compile(r"Membership Benefit Level(?:\s*\|)+\s*([A-Za-z ]{2,30}?)\s*(?:\||$)")
-WO_WTYPE_RE = re.compile(r"Work Type(?:\s*\|)+\s*([A-Za-z0-9 ./-]{2,60}?)\s*(?:\||$)")
+WO_CONTACT_RE = re.compile(
+    r"\b(?:Contact(?:\s+Name)?|Member\s+Name)\s*(?:\|\s*)+([^|]{2,80}?)\s*(?:\||$)",
+    re.I,
+)
+WO_BENEFIT_RE = re.compile(r"Membership Benefit Level(?:\s*\|)+\s*([A-Za-z0-9 ]{2,30}?)\s*(?:\||$)", re.I)
+WO_WTYPE_RE = re.compile(r"Work Type(?:\s*\|)+\s*([A-Za-z0-9 ./-]{2,60}?)\s*(?:\||$)", re.I)
+WO_ID_RE = re.compile(r"\b(0WO[0-9A-Za-z]{12,15})\b")
+_WO_NON_NAMES = frozenset({
+    "account", "account name", "phone", "phone number", "mobile", "email",
+    "status", "work type", "work order", "work order number", "address",
+    "subject", "priority", "description", "membership benefit level",
+    "member benefit level", "service territory", "parent record",
+    "parent record type", "created by", "last modified by", "owner",
+    "duration", "earliest start permitted", "due date", "arrival window",
+    "scheduled start", "scheduled end", "none", "n/a", "na", "-", "--",
+    "null", "unknown", "details", "contact", "contact name", "member name",
+})
+
+
+def _clean_member_candidate(raw):
+    cand = " ".join(str(raw or "").replace("\xa0", " ").split()).strip(" -:|")
+    if len(cand) < 2 or len(cand) > 80:
+        return None
+    if cand.lower() in _WO_NON_NAMES:
+        return None
+    if not any(ch.isalpha() for ch in cand):
+        return None
+    return cand
 
 
 def parse_wo_lightbox(body):
-    """Pull Contact (member name), benefit level, work type from the WO
-    lightbox HTML (pipe-normalized text)."""
-    txt = re.sub(r"<script.*?</script>", " ", body, flags=re.S)
+    """Pull Contact (member name), benefit level, work type (and optional 0WO
+    parent_id when given an SA lightbox) from Salesforce lightbox HTML."""
+    txt = re.sub(r"<script.*?</script>", " ", body, flags=re.S | re.I)
+    txt = re.sub(r"<style.*?</style>", " ", txt, flags=re.S | re.I)
     txt = re.sub(r"<[^>]+>", " | ", txt)
+    txt = _html.unescape(txt).replace("\xa0", " ")
     txt = " ".join(txt.split())
     out = {}
-    m = WO_CONTACT_RE.search(txt)
-    if m:
-        out["member_name"] = m.group(1).strip()
+    for m in WO_CONTACT_RE.finditer(txt):
+        cand = _clean_member_candidate(m.group(1))
+        if cand:
+            out["member_name"] = cand
+            break
     m = WO_BENEFIT_RE.search(txt)
     if m:
         out["benefit"] = m.group(1).strip()
     m = WO_WTYPE_RE.search(txt)
     if m:
         out["work_type"] = m.group(1).strip()
+    wm = WO_ID_RE.search(body)
+    if wm:
+        out["parent_id"] = wm.group(1)
     return out
 
 
 def _extract_member_name(f, svc):
     """Extract inline member/contact name if a Salesforce payload carries one."""
     for k in ("Member_Name__c", "FSL_Member_Name__c", "Contact_Name__c", "ContactName"):
-        v = coerce_text(f.get(k))
+        v = _clean_member_candidate(coerce_text(f.get(k)))
         if v:
             return v
     parent_fields = unwrap(svc.get("ParentFields")) if isinstance(svc, dict) else None
     parent_contact = parent_fields.get("Contact") if isinstance(parent_fields, dict) else None
     for obj in (unwrap(f.get("Contact")), unwrap(parent_contact)):
         if isinstance(obj, dict):
-            nm = coerce_text(obj.get("Name"))
+            nm = _clean_member_candidate(coerce_text(obj.get("Name")))
             if nm:
                 return nm
     return None
 
 
-def wo_enrich_targets(state, now, limit=2):
-    """Pick Work Order parent_ids needing lightbox enrichment (member name /
-    benefit / work type). Active followed services are prioritized BEFORE
-    recently cleared services so the Call ID column shows member names promptly;
-    once cached while active, cleared callbacks inherit the name for free."""
+WO_FETCH_RETRY_FAIL_MS = 45 * 1000     # transient fetch/reload error -> retry quickly
+WO_FETCH_RETRY_MISS_MS = 10 * 60000    # HTML returned with no Contact -> back off 10m
+
+
+def _wo_fetch_due(wo_fetch, key, now):
+    """True when `key` is eligible for a WO/SA lightbox fetch."""
+    rec = wo_fetch.get(key)
+    if not rec:
+        return True
+    if isinstance(rec, (int, float)):
+        return (now - rec) >= WO_FETCH_RETRY_MISS_MS
+    ts, ok = rec
+    wait = WO_FETCH_RETRY_MISS_MS if ok else WO_FETCH_RETRY_FAIL_MS
+    return (now - ts) >= wait
+
+
+def wo_enrich_targets(state, now, limit=4):
+    """Pick (kind, id) targets needing lightbox enrichment for member name /
+    benefit / work type.
+
+    Priority 1: active followed services missing a resolved member name:
+      - ('wo', parent_id) when parent_id is known
+      - ('sa', sa_id) fallback when parent_id is absent (SA lightbox can
+        yield the Contact name and/or discover the 0WO... parent_id)
+    Priority 2: recently cleared services (newest first) missing member_name.
+    Returns up to `limit` deduplicated (kind, id) tuples.
+    """
     out = []
     seen = set()
 
-    def _eligible(pid):
-        if not pid or pid in seen or pid in state.wo_cache:
+    def _eligible(kind, key):
+        if not key or (kind, key) in seen or key in state.wo_cache:
             return False
-        if now - state.wo_fetch.get(pid, 0) < 600000:
-            return False
-        return True
+        return _wo_fetch_due(state.wo_fetch, key, now)
 
     # Priority 1: active followed services
     rids = {s["resource_id"] for s in state.services.values()
@@ -815,10 +869,18 @@ def wo_enrich_targets(state, now, limit=2):
         svc = state.first_service(rid)
         if not svc or (svc.get("call_type") or "").upper() == "RAP":
             continue
+        if state._resolve_member_name(svc):
+            continue
         pid = svc.get("parent_id")
-        if _eligible(pid):
-            seen.add(pid)
-            out.append(pid)
+        if pid:
+            if _eligible("wo", pid):
+                seen.add(("wo", pid))
+                out.append(("wo", pid))
+        else:
+            sid = svc.get("sa_id")
+            if _eligible("sa", sid):
+                seen.add(("sa", sid))
+                out.append(("sa", sid))
 
     # Priority 2: recently cleared services (newest first)
     if len(out) < limit:
@@ -831,10 +893,12 @@ def wo_enrich_targets(state, now, limit=2):
         for s in cleared:
             if len(out) >= limit:
                 break
+            if state._resolve_member_name(s):
+                continue
             pid = s["parent_id"]
-            if _eligible(pid):
-                seen.add(pid)
-                out.append(pid)
+            if _eligible("wo", pid):
+                seen.add(("wo", pid))
+                out.append(("wo", pid))
 
     return out
 
@@ -1517,9 +1581,10 @@ class State:
         # roster rid is still uncovered the loop sweeps every lane (see below)
         self.backfill_done = set()
         # enrichment via the WO lightbox (Contact/member name); the gantt and
-        # SA feeds never carry a person name
-        self.wo_cache = {}      # parent_id -> {"name":..., "benefit":..., fetched ts}
-        self.wo_fetch = {}      # parent_id -> last attempt ts
+        # SA feeds never carry a person name — persisted across restarts
+        self.wo_cache = {}      # parent_id/sa_id -> {"member_name":..., "benefit":..., "fetched": ts}
+        self._load_wo_cache()
+        self.wo_fetch = {}      # parent_id/sa_id -> (ts, got_html_ok)
         self.feed_times = {}    # sa_id -> {status: epoch_ms} from SA feed
         self.feed_time_fetch = {}  # sa_id -> last attempt ts
         self.dropoff_cache = {}     # sa_id -> "street, city" from lightbox
@@ -1528,6 +1593,81 @@ class State:
         self.driver_order = {}  # resource_id -> console/gantt appearance order
         self.maps_eta_cache = {}  # sa_id -> cached dual Maps ETA dict
         self.ml = DriverEtaML(current_paths()["ml"])
+
+    def _load_wo_cache(self):
+        """Load persisted WO member-name cache for the current account."""
+        try:
+            with open(current_paths()["wo_cache"], encoding="utf-8") as _fh:
+                data = json.load(_fh)
+            if isinstance(data, dict):
+                cutoff = now_ms() - 24 * 3600 * 1000
+                for k, v in data.items():
+                    if isinstance(v, dict) and v.get("member_name"):
+                        if (v.get("fetched") or 0) >= cutoff or "fetched" not in v:
+                            self.wo_cache.setdefault(k, v)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print("wo_cache load failed:", e, flush=True)
+
+    def _save_wo_cache(self):
+        """Persist WO member-name cache (pruning entries older than 24 h)."""
+        try:
+            cutoff = now_ms() - 24 * 3600 * 1000
+            trimmed = {
+                k: v for k, v in self.wo_cache.items()
+                if isinstance(v, dict) and v.get("member_name")
+                and ((v.get("fetched") or 0) >= cutoff or "fetched" not in v)
+            }
+            self.wo_cache = trimmed
+            with open(current_paths()["wo_cache"], "w", encoding="utf-8") as _fh:
+                json.dump(trimmed, _fh, ensure_ascii=False)
+        except Exception as e:
+            print("wo_cache save failed:", e, flush=True)
+
+    def _resolve_member_name(self, svc):
+        """Best-known member name for a service:
+          1. wo_cache[parent_id]
+          2. inline svc['member_name']
+          3. wo_cache[sa_id] (when enriched via SA lightbox)
+          4. tow-pair mate's wo_cache / member_name
+          5. any sibling service with the same call_id that already has a name
+        """
+        if not svc:
+            return None
+        woc = getattr(self, "wo_cache", None) or {}
+        pid = svc.get("parent_id")
+        if pid and isinstance(woc.get(pid), dict) and woc[pid].get("member_name"):
+            return woc[pid]["member_name"]
+        if svc.get("member_name"):
+            return svc["member_name"]
+        sid = svc.get("sa_id")
+        if sid and isinstance(woc.get(sid), dict) and woc[sid].get("member_name"):
+            return woc[sid]["member_name"]
+        mate = self._mate_of(svc) if hasattr(self, "_mate_of") else None
+        if mate and mate is not svc:
+            mpid = mate.get("parent_id")
+            if mpid and isinstance(woc.get(mpid), dict) and woc[mpid].get("member_name"):
+                return woc[mpid]["member_name"]
+            if mate.get("member_name"):
+                return mate["member_name"]
+            msid = mate.get("sa_id")
+            if msid and isinstance(woc.get(msid), dict) and woc[msid].get("member_name"):
+                return woc[msid]["member_name"]
+        cid = svc.get("call_id")
+        if cid:
+            for other in (getattr(self, "services", None) or {}).values():
+                if other is svc or other.get("call_id") != cid:
+                    continue
+                opid = other.get("parent_id")
+                if opid and isinstance(woc.get(opid), dict) and woc[opid].get("member_name"):
+                    return woc[opid]["member_name"]
+                if other.get("member_name"):
+                    return other["member_name"]
+                osid = other.get("sa_id")
+                if osid and isinstance(woc.get(osid), dict) and woc[osid].get("member_name"):
+                    return woc[osid]["member_name"]
+        return None
 
     def _ml(self):
         ml = getattr(self, "ml", None)
@@ -1643,7 +1783,12 @@ class State:
             "resource_id": svc.get("Resource") or f.get("Service_Resource__c"),
             "resource_name": coerce_name(svc.get("ResourceName")) or coerce_name(f.get("Service_Resource__r")),
             "last_modified": f.get("LastModifiedDate"),
-            "parent_id": f.get("ParentRecordId") or (svc.get("ParentFields") or {}).get("Id"),
+            "parent_id": (
+                coerce_text(f.get("ParentRecordId"))
+                or (coerce_text((unwrap(svc.get("ParentFields")) or {}).get("Id"))
+                    if isinstance(unwrap(svc.get("ParentFields")), dict) else None)
+                or rec.get("parent_id")
+            ),
             "related": svc.get("relatedService1") or f.get("Related_Service__c"),
             "reltype": svc.get("relationshipType"),
             "IsDeleted": f.get("IsDeleted", False),
@@ -1850,6 +1995,8 @@ class State:
             self.terr_set = terrs
             ACCOUNT_KEY = sorted(terrs)[0][:15]
             self._scope_events()   # first load must scope too, not just switches
+            if hasattr(self, "_load_wo_cache") and isinstance(getattr(self, "wo_cache", None), dict):
+                self._load_wo_cache()
             if getattr(self, "ml", None) is not None:
                 self.ml.path = current_paths()["ml"]
             return
@@ -1885,6 +2032,10 @@ class State:
         self.eta_fetch.clear()
         self.driver_order.clear()
         self.wo_cache.clear()
+        if isinstance(getattr(self, "wo_fetch", None), dict):
+            self.wo_fetch.clear()
+        if hasattr(self, "_load_wo_cache"):
+            self._load_wo_cache()
         self.dropoff_cache.clear()
         if getattr(self, "maps_eta_cache", None) is not None:
             self.maps_eta_cache.clear()
@@ -2271,7 +2422,7 @@ class State:
                 "cleared_ts": cleared_t,
                 "call_id": s.get("call_id"),
                 "canceled": s.get("status") == "Canceled",
-                "member_name": wo.get("member_name") or s.get("member_name"),
+                "member_name": self._resolve_member_name(s),
                 "phone": s.get("phone"),
                 "benefit": wo.get("benefit") or s.get("benefit"),
                 "work_type": (s.get("work_type")
@@ -2526,8 +2677,7 @@ class State:
                 if (trip and trip.get("completed") and trip.get("late"))
                 else None
             )
-            wo = (getattr(self, "wo_cache", None) or {}).get(svc.get("parent_id")) or {}
-            member_name = wo.get("member_name") or svc.get("member_name")
+            member_name = self._resolve_member_name(svc)
 
             row_obj = {
                 "driver": self.driver_name(rid),
@@ -3318,6 +3468,20 @@ async def run():
             if not body or not meta:
                 return
             url = meta.get("url", "")
+            # ---- WO/SA lightbox pages: passively capture member name ----
+            if "/apex/fsl__vf0999_workorderlightbox" in url or \
+               "/apex/fsl__vf002_serviceexpertlightboxform" in url:
+                m = re.search(r"[?&]id=([0-9A-Za-z]+)", url)
+                rec_id = m.group(1) if m else None
+                if rec_id:
+                    info = parse_wo_lightbox(body)
+                    if info.get("member_name"):
+                        info["fetched"] = now_ms()
+                        state.wo_cache[rec_id] = info
+                        if info.get("parent_id"):
+                            state.wo_cache[info["parent_id"]] = info
+                        state._save_wo_cache()
+                return
             # ---- chatter feed pages: extract ETA comments ----
             if "/apex/fsl__vf0993_servicechatter" in url or \
                "/apex/fsl__vf0996_workorderchatter" in url:
@@ -3389,7 +3553,9 @@ async def run():
             elif method == "Network.loadingFinished":
                 u = req_meta.get(params["requestId"], {}).get("url", "")
                 if ("apexremote" in u or "/apex/fsl__vf0993_servicechatter" in u
-                        or "/apex/fsl__vf0996_workorderchatter" in u):
+                        or "/apex/fsl__vf0996_workorderchatter" in u
+                        or "/apex/fsl__vf0999_workorderlightbox" in u
+                        or "/apex/fsl__vf002_serviceexpertlightboxform" in u):
                     asyncio.create_task(handle_response(sid, params["requestId"]))
 
         async def reader():
@@ -3537,33 +3703,99 @@ async def run():
             return m.group(1).strip() if m else None
 
         async def wo_enrich_loop():
-            """Fetch WO lightboxes (member name / benefit / work type) for
-            active followed services first, then recently cleared services.
-            2 fetches / 22 s max, same session discipline as the ETA fetch."""
+            """Fetch WO (and SA fallback) lightboxes for member names.
+            Starts quickly (4 s), catches up active followed services at a gentle
+            4 fetches / 8 s pace until the live board is fully populated, then
+            relaxes to 2 fetches / 22 s for cleared callbacks. Transient fetch
+            failures retry in 45 s instead of locking out for 10 min."""
+            await asyncio.sleep(4)
             while True:
-                await asyncio.sleep(22)
+                had_active_work = False
                 try:
-                    if (now_ms() - state.last_data_ts) / 1000 > 600:
-                        continue
-                    now = now_ms()
-                    for job in wo_enrich_targets(state, now, limit=2):
-                        state.wo_fetch[job] = now
-                        body = await fetch_feed_via_page(
-                            "/ACEContractorCommunity/apex/"
-                            "fsl__vf0999_workorderlightbox?id=" + job)
-                        info = parse_wo_lightbox(body) if body else {}
-                        if info.get("member_name"):
-                            info["fetched"] = now
-                            state.wo_cache[job] = info
-                            state.log_event("wo_enrich", parent_id=job,
-                                            member=info.get("member_name"),
-                                            benefit=info.get("benefit"),
-                                            work_type=info.get("work_type"))
-                        await asyncio.sleep(1)
+                    if (now_ms() - state.last_data_ts) / 1000 <= 600:
+                        now = now_ms()
+                        # Check whether active followed services still need names
+                        active_missing = [
+                            s for s in state.services.values()
+                            if not state.cleared(s) and not state.future_day(s)
+                            and not state.is_external(s)
+                            and (s.get("call_type") or "").upper() != "RAP"
+                            and not state._resolve_member_name(s)
+                        ]
+                        batch_limit = 4 if active_missing else 2
+                        targets = wo_enrich_targets(state, now, limit=batch_limit)
+                        had_active_work = bool(active_missing and targets)
+                        saved_any = False
+                        for kind, rec_id in targets:
+                            if kind == "wo":
+                                url_path = ("/ACEContractorCommunity/apex/"
+                                            "fsl__vf0999_workorderlightbox?id=" + rec_id)
+                            else:
+                                url_path = ("/ACEContractorCommunity/apex/"
+                                            "fsl__vf002_serviceexpertlightboxform?id=" + rec_id)
+                            body = await fetch_feed_via_page(url_path)
+                            if not body:
+                                # Transient failure (reload/timeout): retry in 45 s
+                                state.wo_fetch[rec_id] = (now, False)
+                                await asyncio.sleep(0.5)
+                                continue
+                            info = parse_wo_lightbox(body)
+                            if info.get("member_name"):
+                                info["fetched"] = now
+                                state.wo_cache[rec_id] = info
+                                state.wo_fetch[rec_id] = (now, True)
+                                if kind == "sa":
+                                    svc_obj = state.services.get(rec_id)
+                                    if svc_obj and info.get("parent_id") and not svc_obj.get("parent_id"):
+                                        svc_obj["parent_id"] = info["parent_id"]
+                                    if info.get("parent_id"):
+                                        state.wo_cache[info["parent_id"]] = info
+                                saved_any = True
+                                state.log_event("wo_enrich", parent_id=rec_id, source=kind,
+                                                member=info.get("member_name"),
+                                                benefit=info.get("benefit"),
+                                                work_type=info.get("work_type"))
+                            elif kind == "sa" and info.get("parent_id"):
+                                # SA lightbox revealed the 0WO parent_id — attach & fetch WO now
+                                discovered_pid = info["parent_id"]
+                                svc_obj = state.services.get(rec_id)
+                                if svc_obj and not svc_obj.get("parent_id"):
+                                    svc_obj["parent_id"] = discovered_pid
+                                state.wo_fetch[rec_id] = (now, True)
+                                if discovered_pid not in state.wo_cache:
+                                    wo_body = await fetch_feed_via_page(
+                                        "/ACEContractorCommunity/apex/"
+                                        "fsl__vf0999_workorderlightbox?id=" + discovered_pid)
+                                    if wo_body:
+                                        wo_info = parse_wo_lightbox(wo_body)
+                                        if wo_info.get("member_name"):
+                                            wo_info["fetched"] = now
+                                            state.wo_cache[discovered_pid] = wo_info
+                                            state.wo_cache[rec_id] = wo_info
+                                            state.wo_fetch[discovered_pid] = (now, True)
+                                            saved_any = True
+                                            state.log_event("wo_enrich", parent_id=discovered_pid,
+                                                            source="wo_via_sa",
+                                                            member=wo_info.get("member_name"),
+                                                            benefit=wo_info.get("benefit"),
+                                                            work_type=wo_info.get("work_type"))
+                                        else:
+                                            state.wo_fetch[discovered_pid] = (now, True)
+                                    else:
+                                        state.wo_fetch[discovered_pid] = (now, False)
+                            else:
+                                # HTML returned but Contact did not match — back off 10 m and log diagnostic
+                                state.wo_fetch[rec_id] = (now, True)
+                                state.log_event("wo_enrich_miss", rec_id=rec_id, source=kind,
+                                                has_contact=("contact" in body.lower()))
+                            await asyncio.sleep(0.6)
+                        if saved_any:
+                            state._save_wo_cache()
                 except Exception:
                     print("wo enrich error:", traceback.format_exc()[:200],
                           flush=True)
-                    await asyncio.sleep(30)
+                    await asyncio.sleep(15)
+                await asyncio.sleep(8 if had_active_work else 22)
 
         async def dropoff_loop():
             """For followed tow-pair rows whose mate leg has no address in the
