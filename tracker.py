@@ -18,13 +18,16 @@ import json
 import math
 import re
 import subprocess
+import struct
 import sys
+import tempfile
 import time
 import traceback
 import urllib.request
 import threading
 import atexit
 import shutil
+import wave
 
 import websockets
 
@@ -2345,10 +2348,12 @@ class State:
         alerts = {k: a for k, a in alerts.items()
                   if a.get("type") not in muted_types
                   and a.get("driver", "").split("(")[0].strip().lower() not in muted_drivers}
-        # fire new urgent alerts
+        # fire new urgent alerts; play the one-shot chime at most ONCE per batch
+        chime_played = False
         for key, a in alerts.items():
             if key not in self.alerts and a["level"] == "urgent":
-                fire_toast(a)
+                fire_toast(a, sound=not chime_played)
+                chime_played = True
                 self.log_event("alert_fired", **{k: a.get(k) for k in
                                                  ("type", "driver", "call_id", "detail")})
         self.alerts = alerts
@@ -2602,35 +2607,112 @@ class State:
 
 
 # ---------------- toast ----------------
-# ---- alert sound -----------------------------------------------------------
-# The Windows branch of fire_toast ends with SystemSounds::Exclamation, so a
-# Windows toast is audible. notify-send is silent by itself, which is why the
-# SAME alert made no sound on Linux — this mirrors the Windows behaviour.
-# libcanberra is the freedesktop way to play a named event sound (it follows the
-# user's sound theme); the theme file through a plain player is the fallback.
-# A missing player must never cost the toast itself.
-DEFAULT_SOUND_FILE = "/usr/share/sounds/freedesktop/stereo/dialog-warning.oga"
+# ---- alert sound: modern Ford F-150 one-shot chime -------------------------
+# Synthesizes the warm 3-note descending A-major triad chime (A5 -> E5 -> C#5,
+# "doo-doo-doo", played ONCE only with smooth overlapping bell-piano sustain)
+# using Python stdlib only (no external audio assets or pip packages).
+# Played identically on Windows, Linux, and macOS — and mirrored via Web Audio
+# in dashboard.html for browser notifications.
+F150_CHIME_NOTES = (
+    (880.00, 0.000, 0.58),   # A5
+    (659.25, 0.175, 0.58),   # E5
+    (554.37, 0.350, 0.78),   # C#5
+)
+F150_CHIME_DURATION_S = 1.15
+F150_CHIME_SAMPLE_RATE = 44100
+DEFAULT_CHIME_PATH = os.path.join(tempfile.gettempdir(), "fsl_f150_chime_v1.wav")
+
+
+def synthesize_f150_chime_pcm(sample_rate=F150_CHIME_SAMPLE_RATE):
+    """Synthesize a single one-shot modern Ford F-150 chime (A5->E5->C#5)
+    as 16-bit signed mono PCM bytes."""
+    n_samples = int(round(F150_CHIME_DURATION_S * sample_rate))
+    buf = [0.0] * n_samples
+    two_pi = 2.0 * math.pi
+    attack_s = 0.008
+
+    for freq, start_s, dur_s in F150_CHIME_NOTES:
+        i0 = int(round(start_s * sample_rate))
+        i1 = min(n_samples, int(round((start_s + dur_s) * sample_rate)))
+        for i in range(i0, i1):
+            t = (i - i0) / sample_rate
+            att = (t / attack_s) if t < attack_s else 1.0
+            # Warm electric-piano / automotive chime harmonics with smooth decay
+            val = (
+                1.00 * math.sin(two_pi * freq * t) * math.exp(-t / 0.25)
+                + 0.24 * math.sin(two_pi * 2.0 * freq * t) * math.exp(-t / 0.13)
+                + 0.06 * math.sin(two_pi * 3.0 * freq * t) * math.exp(-t / 0.06)
+                + 0.07 * math.sin(two_pi * 0.5 * freq * t) * math.exp(-t / 0.20)
+            )
+            buf[i] += att * val
+
+    # Smooth 25 ms tail fade-out to avoid any end-of-buffer click
+    fade_n = min(n_samples, int(round(0.025 * sample_rate)))
+    for k in range(fade_n):
+        idx = n_samples - fade_n + k
+        buf[idx] *= 0.5 * (1.0 + math.cos(math.pi * k / fade_n))
+
+    peak = max((abs(x) for x in buf), default=1.0) or 1.0
+    scale = (0.78 * 32767.0) / peak
+    pcm = [max(-32767, min(32767, int(round(x * scale)))) for x in buf]
+    return struct.pack(f"<{len(pcm)}h", *pcm)
+
+
+def ensure_f150_chime_wav(path=None):
+    """Ensure the one-shot F-150 chime WAV exists on disk and return its path."""
+    target = path or DEFAULT_CHIME_PATH
+    try:
+        if os.path.exists(target) and os.path.getsize(target) > 44:
+            return target
+        pcm = synthesize_f150_chime_pcm()
+        tmp = target + f".tmp.{os.getpid()}"
+        with wave.open(tmp, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(F150_CHIME_SAMPLE_RATE)
+            wf.writeframes(pcm)
+        os.replace(tmp, target)
+        return target
+    except Exception:
+        return None
+
+
+def alert_sound_path():
+    """Resolved alert sound file: $FSL_TOAST_SOUND override or F-150 chime WAV."""
+    override = os.environ.get("FSL_TOAST_SOUND")
+    if override and os.path.exists(override):
+        return override
+    return ensure_f150_chime_wav()
 
 
 def alert_sound_commands():
-    """Candidate argv lists for the alert sound, best first. [] = stay silent."""
+    """Candidate argv lists to play the alert chime ONCE, best first. [] = silent."""
     if os.environ.get("FSL_TOAST_SILENT") == "1":
         return []
+    path = alert_sound_path()
+    if not path or not os.path.exists(path):
+        return []
     cmds = []
-    exe = shutil.which("canberra-gtk-play")
-    if exe:
-        cmds.append([exe, "-i", os.environ.get("FSL_TOAST_SOUND_EVENT", "dialog-warning")])
-    path = os.environ.get("FSL_TOAST_SOUND", DEFAULT_SOUND_FILE)
-    if path and os.path.exists(path):
-        for player in ("paplay", "pw-play"):
-            exe = shutil.which(player)
-            if exe:
-                cmds.append([exe, path])
+    if sys.platform == "darwin":
+        exe = shutil.which("afplay")
+        if exe:
+            cmds.append([exe, path])
+        return cmds
+    for player, args in (
+        ("pw-play", [path]),
+        ("paplay", [path]),
+        ("aplay", ["-q", path]),
+        ("ffplay", ["-nodisp", "-autoexit", "-loglevel", "quiet", path]),
+        ("canberra-gtk-play", ["-f", path]),
+    ):
+        exe = shutil.which(player)
+        if exe:
+            cmds.append([exe, *args])
     return cmds
 
 
 def play_alert_sound():
-    """Play the alert sound; never raise (a silent box must still get the toast)."""
+    """Play the one-shot alert chime; never raise (a silent box still gets the toast)."""
     for cmd in alert_sound_commands():
         try:
             subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -2640,34 +2722,53 @@ def play_alert_sound():
     return False
 
 
-def fire_toast(alert):
+def _windows_toast_ps(title, body, wav_path=None):
+    """Build PowerShell script for a Windows toast with optional one-shot chime.
+    Always mutes the OS default toast ding (<audio silent="true"/>) so only
+    our single F-150 chime plays (never double-beeping)."""
+    t_esc = str(title).replace("'", "''")
+    b_esc = str(body).replace("'", "''")
+    sound_line = ""
+    if wav_path:
+        w_esc = str(wav_path).replace("'", "''")
+        sound_line = f"(New-Object System.Media.SoundPlayer '{w_esc}').PlaySync()"
+    return f"""
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
+$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
+$t = $xml.GetElementsByTagName('text')
+$t.Item(0).AppendChild($xml.CreateTextNode('{t_esc}')) | Out-Null
+$t.Item(1).AppendChild($xml.CreateTextNode('{b_esc}')) | Out-Null
+$audio = $xml.CreateElement('audio')
+$audio.SetAttribute('silent', 'true')
+$xml.DocumentElement.AppendChild($audio) | Out-Null
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FSL Tracker').Show($toast)
+{sound_line}
+"""
+
+
+def fire_toast(alert, sound=True):
     tname = alert.get('custom_name') or alert['type']
     title = f"{tname} - {alert.get('driver', '?')}"
     body = f"{alert.get('detail', '')} (call {alert.get('call_id', '?')})"
     if sys.platform != "win32":
-        # Linux / macOS: freedesktop notification instead of WinRT toasts.
-        # -a names the app so the alert is attributable in the notification log.
+        # Linux / macOS: desktop notification + one-shot F-150 chime.
         try:
             if sys.platform == "darwin":
                 subprocess.Popen(["osascript", "-e",
                                   f'display notification {json.dumps(body)} with title {json.dumps(title)}'])
             else:
                 subprocess.Popen(["notify-send", "-a", "FSL Tracker", title, body])
+            if sound:
                 play_alert_sound()
         except Exception as e:
             print("toast failed:", e, flush=True)
         return
-    ps = f"""
-[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
-[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$xml = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
-$t = $xml.GetElementsByTagName('text')
-$t.Item(0).AppendChild($xml.CreateTextNode('{title.replace("'", "''")}')) | Out-Null
-$t.Item(1).AppendChild($xml.CreateTextNode('{body.replace("'", "''")}')) | Out-Null
-$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
-[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier('FSL Tracker').Show($toast)
-[System.Media.SystemSounds]::Exclamation.Play()
-"""
+    wav = None
+    if sound and os.environ.get("FSL_TOAST_SILENT") != "1":
+        wav = alert_sound_path()
+    ps = _windows_toast_ps(title, body, wav)
     try:
         subprocess.Popen(["powershell", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
                          creationflags=0x08000000)  # CREATE_NO_WINDOW
@@ -3171,9 +3272,9 @@ async def run():
             print("  tried http://127.0.0.1:%d/json/version" % CDP_HTTP_PORT, flush=True)
             print("  tried %s/DevToolsActivePort" % CDP_PROFILE_DIR, flush=True)
             if sys.platform == "win32":
-                print("Fix: double-click windows\\start_chrome.bat, then log in to", flush=True)
-                print("the dispatch console in that window. Keep it OPEN. Then", flush=True)
-                print("restart this tracker (windows\\start_tracker.bat).", flush=True)
+                print("Fix: double-click windows\\start.bat — it launches Chrome with", flush=True)
+                print("the dispatch console, starts this tracker, and opens the dashboard.", flush=True)
+                print("Keep that Chrome window OPEN.", flush=True)
             else:
                 print("Fix: run ./linux/start.sh — it launches the browser with the", flush=True)
                 print("dispatch console and starts this tracker. Keep that window", flush=True)
@@ -4064,6 +4165,19 @@ if __name__ == "__main__":
                 out = json.dumps(st).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
+            if path == "/chime.wav":
+                wav = alert_sound_path()
+                if not wav or not os.path.exists(wav):
+                    self.send_error(404, "Chime unavailable")
+                    return
+                with open(wav, "rb") as f:
+                    out = f.read()
+                self.send_response(200)
+                self.send_header("Content-Type", "audio/wav")
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
                 self.wfile.write(out)

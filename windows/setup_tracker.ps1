@@ -6,10 +6,9 @@
 WHAT IT DOES
   1. Checks/installs Python 3.11 (winget; falls back to direct installer download)
   2. Checks/installs Google Chrome (winget)
-  3. pip install websockets
-  4. Fixes the .bat launchers to use THIS machine's paths (no hardcoded C:\Users\musta)
-  5. Offers to create Start Menu shortcuts ("FSL Tracker Console", "FSL Tracker")
-  6. Launches the console Chrome so the user can log in with THEIR AAA credentials
+  3. pip install websockets tzdata
+  4. Creates a single Start Menu shortcut ("FSL Tracker") pointing to windows\start.bat
+  5. Launches windows\start.bat (opens Chrome, dispatch console, tracker, and dashboard together)
 #>
 $ErrorActionPreference = "Stop"
 # folder this script lives in: $PSScriptRoot (PS3+), fall back to Invocation/cwd
@@ -125,58 +124,37 @@ else        { & $pythonExe -m pip install --quiet websockets tzdata }
 if ($LASTEXITCODE -ne 0) { Write-Host "  pip install FAILED - send setup_log.txt back." -ForegroundColor Red; pause; exit 1 }
 Write-Host "  done."
 
-# ---------- 4. rewrite the .bat launchers for THIS machine ----------
-Say "Writing launchers for this machine..."
-$pyExe = $pythonExe.Trim('"')
-$pyArgs = if ($pyArg) { " $pyArg" } else { "" }
-$trackerBat = @"
-@echo off
-cd /d "$root"
-start "" "$pyExe"$pyArgs tracker.py
-"@
-Set-Content -Path "$dir\start_tracker.bat" -Value $trackerBat -Encoding ASCII
-
-$chromeBat = @"
-@echo off
-start "" "$chrome" --remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir="$root\console_profile" "https://aaa-ace.my.site.com/ACEContractorCommunity/s/dispatch-console"
-"@
-Set-Content -Path "$dir\start_chrome.bat" -Value $chromeBat -Encoding ASCII
-Write-Host "  start_tracker.bat / start_chrome.bat updated."
-
-# ---------- 5. Start Menu shortcuts ----------
-Say "Creating Start Menu shortcuts..."
+# ---------- 4. Start Menu shortcut (single consolidated launcher) ----------
+Say "Creating Start Menu shortcut..."
 $sm = [Environment]::GetFolderPath("Programs")
 $ws = New-Object -ComObject WScript.Shell
-$lnk = $ws.CreateShortcut("$sm\FSL Tracker Console.lnk")
-$lnk.TargetPath = $chrome
-$lnk.Arguments = "--remote-debugging-port=9222 --remote-allow-origins=* --user-data-dir=`"$root\console_profile`" `"https://aaa-ace.my.site.com/ACEContractorCommunity/s/dispatch-console`""
-$lnk.WorkingDirectory = $root
-$lnk.Save()
+$legacyLnk = "$sm\FSL Tracker Console.lnk"
+if (Test-Path $legacyLnk) { Remove-Item $legacyLnk -Force -ErrorAction SilentlyContinue }
 $lnk = $ws.CreateShortcut("$sm\FSL Tracker.lnk")
-$lnk.TargetPath = "$dir\start_tracker.bat"
+$lnk.TargetPath = "$dir\start.bat"
 $lnk.WorkingDirectory = $root
 $lnk.Save()
-Write-Host "  'FSL Tracker Console' + 'FSL Tracker' in the Start Menu."
+Write-Host "  'FSL Tracker' shortcut created in the Start Menu (launches Chrome + console + tracker + dashboard)."
 
-# ---------- 6. first run: open the console for login ----------
-Say "Opening the dispatch console for first login..."
-Start-Process $chrome -ArgumentList "--remote-debugging-port=9222", "--remote-allow-origins=*", "--user-data-dir=`"$root\console_profile`"", "https://aaa-ace.my.site.com/ACEContractorCommunity/s/dispatch-console"
+# ---------- 5. first run: bring everything up via start.bat ----------
+Say "Starting Chrome, dispatch console, tracker, and dashboard..."
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$dir\start.ps1"
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host " SETUP COMPLETE" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Green
 Write-Host " 1. In the Chrome window that just opened: log in with YOUR"
-Write-Host "    AAA username/password (the tick box to stay signed in)."
-Write-Host " 2. After logging in, double-click  start_tracker.bat"
-Write-Host "    (or Start Menu -> 'FSL Tracker')."
-Write-Host " 3. Open  http://127.0.0.1:8787/dashboard.html  in any browser."
+Write-Host "    AAA username/password ('Remember me' is ticked automatically)."
+Write-Host " 2. The dashboard tab is already open next to the console tab"
+Write-Host "    at  http://127.0.0.1:8787/dashboard.html"
 Write-Host ""
 Write-Host " Daily use (after reboot):"
-Write-Host "   Start Menu -> 'FSL Tracker Console'  (log in if asked)"
-Write-Host "   Start Menu -> 'FSL Tracker'          (the tracker itself)"
-Write-Host " Keep the console Chrome window OPEN during your shift"
-Write-Host " (minimizing is fine)."
+Write-Host "   Double-click  windows\start.bat  (or Start Menu -> 'FSL Tracker')"
+Write-Host "   One click starts Chrome, the dispatch console, the tracker, and"
+Write-Host "   the dashboard tab together."
+Write-Host " Keep Chrome and the 'FSL Dispatch Tracker' taskbar window OPEN"
+Write-Host " during your shift (minimizing is fine)."
 Write-Host "============================================================" -ForegroundColor Green
 Stop-Transcript | Out-Null
 pause

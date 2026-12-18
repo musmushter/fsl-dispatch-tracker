@@ -2,7 +2,7 @@
 REM Share the FSL tracker dashboard with a read-only link (no install needed
 REM for viewers; the link works from anywhere until this window is closed).
 REM Automatically copies the generated trycloudflare.com link to the clipboard.
-REM Requires the tracker to be running (windows\start_tracker.bat).
+REM Requires the tracker to be running (windows\start.bat).
 cd /d "%~dp0"
 echo ============================================
 echo  FSL Tracker - share link

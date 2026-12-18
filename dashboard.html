@@ -1412,9 +1412,57 @@ async function poll() {
   } catch(e) { document.getElementById('conn').textContent = 'tracker offline'; }
 }
 
-// ---- browser toast notifications ----
+// ---- browser toast notifications + one-shot Ford F-150 chime ----
 let notifyOn = false;
 let lastAlertKeys = '';
+let chimeAudioCtx = null;
+function ensureChimeAudioCtx() {
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;
+    if (!chimeAudioCtx) chimeAudioCtx = new AC();
+    if (chimeAudioCtx.state === 'suspended') chimeAudioCtx.resume().catch(() => {});
+    return chimeAudioCtx;
+  } catch (e) { return null; }
+}
+// Modern Ford F-150 3-note descending A-major triad chime (A5 -> E5 -> C#5), played ONCE only
+function playF150Chime() {
+  const ctx = ensureChimeAudioCtx();
+  if (!ctx) return;
+  try {
+    const t0 = ctx.currentTime + 0.01;
+    const notes = [
+      { f: 880.00, start: 0.000, dur: 0.58 }, // A5
+      { f: 659.25, start: 0.175, dur: 0.58 }, // E5
+      { f: 554.37, start: 0.350, dur: 0.78 }, // C#5
+    ];
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.32, t0);
+    master.connect(ctx.destination);
+    notes.forEach(({ f, start, dur }) => {
+      const s = t0 + start;
+      const harmonics = [
+        { mult: 1.0, amp: 1.00, tau: 0.25 },
+        { mult: 2.0, amp: 0.24, tau: 0.13 },
+        { mult: 3.0, amp: 0.06, tau: 0.06 },
+        { mult: 0.5, amp: 0.07, tau: 0.20 },
+      ];
+      harmonics.forEach(({ mult, amp, tau }) => {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(f * mult, s);
+        g.gain.setValueAtTime(0.0001, s);
+        g.gain.linearRampToValueAtTime(amp * 0.45, s + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, s + Math.max(0.05, Math.min(dur, tau * 3.2)));
+        osc.connect(g);
+        g.connect(master);
+        osc.start(s);
+        osc.stop(s + dur + 0.03);
+      });
+    });
+  } catch (e) {}
+}
 function alertKey(a) { return a.type + '|' + a.driver + '|' + (a.call_id || ''); }
 function notifyLoop(s) {
   if (!notifyOn || !s.alerts) return;
@@ -1423,11 +1471,14 @@ function notifyLoop(s) {
   if (keys === lastAlertKeys) return;
   const fresh = urgent.filter(a => !lastAlertKeys.includes(alertKey(a)));
   lastAlertKeys = keys;
+  if (!fresh.length) return;
+  playF150Chime(); // plays ONCE only per alert event
   fresh.forEach(a => {
     try {
       const n = new Notification((a.type === 'CUSTOM' ? (a.custom_name || 'CUSTOM') : a.type) + ' - ' + a.driver,
                                  { body: (a.detail || '') + ' (call ' + (a.call_id || '?') + ')',
-                                   tag: a.type + a.driver + a.call_id });
+                                   tag: a.type + a.driver + a.call_id,
+                                   silent: true });
       setTimeout(() => n.close(), 15000);
     } catch(e) {}
   });
@@ -1439,11 +1490,13 @@ function toggleAlerts() {
     return;
   }
   if (!notifyOn) {
+    ensureChimeAudioCtx();
     Notification.requestPermission().then(p => {
       if (p === 'granted') {
         notifyOn = true;
         btn.textContent = '🔔 Alerts ON';
         btn.classList.add('copied');
+        playF150Chime();
       } else {
         btn.textContent = '🔔 Alerts blocked — allow in browser settings';
       }

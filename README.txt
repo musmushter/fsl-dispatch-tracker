@@ -16,13 +16,16 @@ supposed to be still); the Movement column still shows their state.
 En Route standstill AT the service (within 300 m) also never alerts — the
 driver probably just forgot to flip status; the Movement column shows AT LOC.
 
-HOW TO START (after reboot, in this order)
-1. Console Chrome (required — the tracker listens to it):
-      double-click   windows\start_chrome.bat
-   (launches Chrome with --remote-debugging-port=9222 and its own
-   console_profile; log in if asked — the session usually persists there)
-2. Tracker:  double-click  windows\start_tracker.bat
-3. Dashboard:  http://127.0.0.1:8787/dashboard.html  (any browser; auto-refreshes)
+HOW TO START (after reboot)
+1. Double-click  windows\start.bat  (or Start Menu -> "FSL Tracker")
+   One click does everything idempotently (identical to ./linux/start.sh):
+     - launches/reuses dedicated Chrome on :9222 with session persistence
+     - opens/reuses the dispatch console tab (tidies duplicates, ticks
+       'Remember me' on login if signed out)
+     - starts/reuses tracker.py on :8787 (pass --fg to run in that window)
+     - auto-opens http://127.0.0.1:8787/dashboard.html in that same browser
+   Log in to the dispatch console tab if asked, then keep that Chrome window
+   and the minimized tracker taskbar window OPEN (minimizing is fine).
 
 On Linux (CachyOS / Arch) see the LINUX section at the end of this file.
 
@@ -39,8 +42,8 @@ FILES
   windows\          everything Windows-only — the only folder Windows users touch
       SETUP.bat               one-click install (start here on a new machine)
       setup_tracker.ps1       the installer it runs
-      start_chrome.bat        console Chrome launcher  (regenerated per machine)
-      start_tracker.bat       tracker launcher         (regenerated per machine)
+      start.bat               one-click launcher: Chrome + console + tracker + dashboard
+      start.ps1               the PowerShell launcher start.bat runs (Linux start.sh parity)
       diagnose.bat            diagnostic run, prints why something fails
       share_link.bat          temporary read-only share link
       tools\cloudflared.exe   the tunnel share_link.bat uses
@@ -108,12 +111,12 @@ Manual steps, if you prefer:
 1. Install Python 3.11+ (python.org, tick "Add to PATH") and Google Chrome.
 2. Get this folder (git clone), then:
       pip install websockets
-3. Start the console Chrome (windows\start_chrome.bat) and log in with YOUR OWN
-   AAA credentials. Each person runs their own tracker against their own
-   console session — the tracker only READS what your console receives.
-4. Start the tracker (windows\start_tracker.bat) and open
-      http://127.0.0.1:8787/dashboard.html
-5. Windows toasts fire from tracker.py (fire_toast); no extra setup.
+3. Double-click  windows\start.bat  (or Start Menu -> "FSL Tracker"). It
+   launches dedicated Chrome, opens the dispatch console (log in with YOUR OWN
+   AAA credentials if asked), starts tracker.py, and opens the dashboard at
+   http://127.0.0.1:8787/dashboard.html automatically.
+4. Desktop toasts fire from tracker.py (fire_toast) with a one-shot modern Ford
+   F-150 chime (A5 -> E5 -> C#5); no extra setup.
 
 SHARING / UPDATES
 - Code lives in git (github.com/musmushter/fsl-dispatch-tracker).
@@ -241,18 +244,18 @@ instead point the tracker at a browser you enabled debugging on via
 chrome://inspect/#remote-debugging: that mode is popup-gated (Chrome asks on
 every attach and cannot be told to remember), so it cannot run unattended.
 
-Alerts on Linux use notify-send instead of Windows toasts (same text) and, like
-the Windows toast — whose PowerShell ends with SystemSounds::Exclamation — they
-now PLAY A SOUND too. notify-send on its own is silent, which is why the very
-same alert was quiet on Linux while Windows beeped. The sound follows your
-desktop's sound theme via libcanberra (canberra-gtk-play -i dialog-warning),
-falling back to paplay / pw-play on the freedesktop dialog-warning.oga file.
+Alerts on both Windows and Linux play a warm one-shot modern Ford F-150 style
+3-note chime (A5 -> E5 -> C#5, ~1.15 s, synthesized with Python stdlib — zero
+external assets) once per alert batch (never repeating or double-dinging).
+On Linux, playback uses pw-play / paplay / aplay / ffplay / canberra-gtk-play;
+on Windows, the WinRT toast XML sets <audio silent="true"/> and plays the WAV
+once via System.Media.SoundPlayer. Browser notifications ("Enable alerts") play
+the same one-shot F-150 chime via Web Audio API.
 
-It needs no extra config and it obeys the mute settings for free, because muted
+It needs no extra config and obeys the mute settings for free, because muted
 alert types never reach fire_toast in the first place. Overrides, if you want
-them: FSL_TOAST_SILENT=1 silences it, FSL_TOAST_SOUND=<file> plays your own
-file, FSL_TOAST_SOUND_EVENT=<name> picks a different libcanberra event (try
-alarm-clock-elapsed or bell).
+them: FSL_TOAST_SILENT=1 silences it, FSL_TOAST_SOUND=<file.wav> plays your own
+WAV file.
 
 This is the DESKTOP toast. The dashboard's own 'Enable alerts' browser popups
 are separate — they are whatever the browser and your notification daemon do

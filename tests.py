@@ -1378,30 +1378,48 @@ finally:
     m.shutil.rmtree(_share_dir, ignore_errors=True)
 
 
-# ---- T43: the alert sound ------------------------------------------------
-# The Windows toast branch ends with SystemSounds::Exclamation, so a Windows
-# alert IS audible; notify-send is silent on its own, so the very same alert
-# made no sound on Linux. T43d locks the Linux branch to play one too — and
-# locks the win32 branch to stay exactly as it was.
+# ---- T43: the alert sound (one-shot Ford F-150 chime) --------------------
+# Both Windows and Linux now synthesize & play the warm 3-note descending
+# A-major Ford F-150 chime (A5 -> E5 -> C#5) ONCE only, muting Windows' default
+# toast ding (<audio silent="true"/>) and debouncing simultaneous urgent alerts
+# in a snapshot batch so the chime never stacks or loops.
+import wave as _wave
 _orig_which = m.shutil.which
 _orig_popen = m.subprocess.Popen
 _orig_play  = m.play_alert_sound
 _snd_env = {k: os.environ.pop(k, None)
             for k in ("FSL_TOAST_SILENT", "FSL_TOAST_SOUND", "FSL_TOAST_SOUND_EVENT")}
 try:
-    m.shutil.which = lambda n: ("/usr/bin/" + n) if n == "canberra-gtk-play" else None
+    _chime_path = os.path.join(_TMP, f"t43_f150_chime_{int(time.time()*1000)}.wav")
+    _got_wav = m.ensure_f150_chime_wav(_chime_path)
+    with _wave.open(_got_wav, "rb") as _wf:
+        _nch = _wf.getnchannels()
+        _sw = _wf.getsampwidth()
+        _fr = _wf.getframerate()
+        _nfr = _wf.getnframes()
+    _dur = _nfr / float(_fr)
+    check("T43a F-150 chime WAV is valid 44.1kHz 16-bit mono one-shot (~1.15s)",
+          _got_wav == _chime_path and _nch == 1 and _sw == 2 and _fr == 44100
+          and 1.0 <= _dur <= 1.3 and os.path.getsize(_chime_path) > 80000,
+          f"-> ch={_nch} sw={_sw} sr={_fr} dur={_dur:.2f}s")
+    try:
+        os.remove(_chime_path)
+    except OSError:
+        pass
+
+    m.shutil.which = lambda n: ("/usr/bin/" + n) if n == "pw-play" else None
     _c = m.alert_sound_commands()
-    check("T43a the sound prefers libcanberra's named event",
-          bool(_c) and _c[0] == ["/usr/bin/canberra-gtk-play", "-i", "dialog-warning"],
+    check("T43b alert_sound_commands plays the F-150 chime WAV via pw-play",
+          bool(_c) and _c[0][0] == "/usr/bin/pw-play" and _c[0][1].endswith(".wav"),
           f"-> {_c[:1]}")
 
     m.shutil.which = lambda n: None            # no player at all
-    check("T43b with no player it stays silent and does not raise",
+    check("T43c with no player it stays silent and does not raise",
           m.alert_sound_commands() == [] and m.play_alert_sound() is False)
 
     m.shutil.which = _orig_which
     os.environ["FSL_TOAST_SILENT"] = "1"
-    check("T43c FSL_TOAST_SILENT=1 switches the sound off",
+    check("T43d FSL_TOAST_SILENT=1 switches the sound off",
           m.alert_sound_commands() == [] and m.play_alert_sound() is False)
     os.environ.pop("FSL_TOAST_SILENT", None)
 
@@ -1411,12 +1429,22 @@ try:
     _real_fire_toast({"type": "DISPATCH_OVERDUE", "driver": "D9",
                       "detail": "late", "custom_name": None, "call_id": "555000"})
     if sys.platform == "win32":
-        check("T43d the win32 toast path is unchanged: PowerShell, no added sound",
-              "SOUND" not in _calls and any(c and c[0] == "powershell" for c in _calls))
+        check("T43e win32 toast uses silent XML + one-shot SoundPlayer (not Exclamation)",
+              any(c and c[0] == "powershell" and "SoundPlayer" in c[-1]
+                  and "silent" in c[-1] and "Exclamation" not in c[-1] for c in _calls))
     else:
-        check("T43d a Linux toast now plays the alert sound as well",
+        check("T43e Linux toast fires notify-send + plays the one-shot chime",
               "SOUND" in _calls and any(c and c[0] == "notify-send" for c in _calls),
               f"-> {_calls}")
+
+    # Verify Windows PowerShell generator directly (runs on Linux too!)
+    _ps_with = m._windows_toast_ps("Title", "Body", r"C:\Temp\fsl_f150_chime_v1.wav")
+    _ps_quiet = m._windows_toast_ps("Title", "Body", None)
+    check("T43f _windows_toast_ps mutes OS ding and plays WAV once via SoundPlayer.PlaySync",
+          "SetAttribute('silent', 'true')" in _ps_with
+          and "SoundPlayer 'C:\\Temp\\fsl_f150_chime_v1.wav').PlaySync()" in _ps_with
+          and "Exclamation" not in _ps_with
+          and "SoundPlayer" not in _ps_quiet)
 finally:
     m.shutil.which = _orig_which
     m.subprocess.Popen = _orig_popen
@@ -1933,6 +1961,44 @@ finally:
 check("T58e dashboard.html renders share QR code inside Share modal",
       'id="shareqrwrap"' in _dash_html and 'id="shareqr"' in _dash_html
       and 'j.qr_svg' in _dash_html)
+
+# ---- T59: Consolidated Windows launcher (Linux start.sh parity) + browser chime ----
+_win_dir = os.path.join(_HERE, "windows")
+_win_start_bat = os.path.join(_win_dir, "start.bat")
+_win_start_ps1 = os.path.join(_win_dir, "start.ps1")
+_win_setup_ps1 = open(os.path.join(_win_dir, "setup_tracker.ps1"), encoding="utf-8").read()
+check("T59a consolidated windows/start.bat + start.ps1 exist; old split launchers removed",
+      os.path.exists(_win_start_bat) and os.path.exists(_win_start_ps1)
+      and not os.path.exists(os.path.join(_win_dir, "start_chrome.bat"))
+      and not os.path.exists(os.path.join(_win_dir, "start_tracker.bat")))
+_ps1_txt = open(_win_start_ps1, encoding="utf-8").read()
+check("T59b windows/start.ps1 matches linux/start.sh 4-step workflow (Chrome, console, tracker, dashboard)",
+      "Keep-SignedIn" in _ps1_txt and "Wait-ForConsoleTab" in _ps1_txt
+      and "Tidy-ConsoleTabs" in _ps1_txt and "Tick-RememberMe" in _ps1_txt
+      and "Open-Dashboard" in _ps1_txt and "Close-BlankTabs" in _ps1_txt
+      and "--remote-allow-origins=*" in _ps1_txt and "dispatch-console" in _ps1_txt
+      and "dashboard.html" in _ps1_txt)
+check("T59c setup_tracker.ps1 points Start Menu shortcut to consolidated windows/start.bat",
+      "start.bat" in _win_setup_ps1 and "start_chrome.bat" not in _win_setup_ps1
+      and "start_tracker.bat" not in _win_setup_ps1)
+check("T59d dashboard.html plays one-shot Ford F-150 chime via Web Audio with silent OS notification",
+      "function playF150Chime()" in _dash_html and "880.00" in _dash_html
+      and "659.25" in _dash_html and "554.37" in _dash_html and "silent: true" in _dash_html)
+# Multiple urgent alerts in one snapshot batch -> chime plays ONCE only
+_batch_toasts = []
+_orig_ft59 = m.fire_toast
+m.fire_toast = lambda a, sound=True: _batch_toasts.append((a.get("driver"), sound))
+try:
+    _st59 = m.State()
+    _st59.ml = m.DriverEtaML(None)
+    _st59.ingest_service(mk('Dispatched', 15, '08pT59A', 'D59A', call='590001'))
+    _st59.ingest_service(mk('Dispatched', 16, '08pT59B', 'D59B', call='590002'))
+    _st59.snapshot()
+    check("T59e simultaneous urgent alerts in one snapshot play chime ONCE only",
+          len(_batch_toasts) == 2 and sum(1 for _, s in _batch_toasts if s) == 1,
+          f"-> {_batch_toasts}")
+finally:
+    m.fire_toast = _orig_ft59
 
 
 # Summary LAST: any check placed after this point runs UNCOUNTED and the
