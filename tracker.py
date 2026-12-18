@@ -68,6 +68,7 @@ def account_paths(key):
         "etas":    BASE + f"/etas{sfx}.json",
         "settings":BASE + f"/settings{sfx}.json",
         "roster":  BASE + f"/roster{sfx}.json",
+        "ml":      BASE + f"/ml{sfx}.json",
     }
 EVENTS_FILE = BASE + r"/events.jsonl"
 
@@ -80,7 +81,9 @@ DEFAULT_SETTINGS = {"muted_types": [], "muted_drivers": [],
                     "builtin_overrides": {},
                     "numeric_names_external": True,
                     "kmi_show": False,
-                    "close_reroute_popups": False}
+                    "close_reroute_popups": False,
+                    "group_by_territory": False,
+                    "google_maps_api_key": ""}
 SETTINGS = dict(DEFAULT_SETTINGS)
 
 def load_settings():
@@ -95,7 +98,9 @@ def load_settings():
                     "builtin_overrides": dict(data.get("builtin_overrides") or {}),
                     "numeric_names_external": bool(data.get("numeric_names_external", True)),
                     "kmi_show": bool(data.get("kmi_show", False)),
-                    "close_reroute_popups": bool(data.get("close_reroute_popups", False))}
+                    "close_reroute_popups": bool(data.get("close_reroute_popups", False)),
+                    "group_by_territory": bool(data.get("group_by_territory", False)),
+                    "google_maps_api_key": str(data.get("google_maps_api_key") or "").strip()}
     except Exception:
         SETTINGS = dict(DEFAULT_SETTINGS)
 
@@ -167,6 +172,10 @@ FEED_REFRESH_MS = 10 * 60000   # re-read an ACTIVE service's SA feed at most
                                # shows up in the feed, never as a status flip)
 ETA_EXPIRED_DIST_M = 6700      # ETA passed and still farther than this
                                # (~10 min at 40 km/h avg) = ETA_EXPIRED alert
+ETA_RISK_DIFF_MIN = 10         # Maps ETA > given ETA remaining by >10 min -> ETA risk
+ML_LATE_THRESHOLD_MIN = 10     # actual travel > initial En Route Maps ETA + 10 min -> late
+MAPS_ETA_REFRESH_S = 90        # re-query external routing at most every 90s per call
+MAPS_ETA_MOVE_M = 250          # or when driver moved >250m since last query
 
 # statuses marking the driver ARRIVED at the member / vehicle
 ARRIVED_STATUSES = ("On Location", "Tow Loaded", "In Tow")
@@ -784,6 +793,607 @@ def unwrap(v):
     return v
 
 
+def _coerce_float(v):
+    v = unwrap(v)
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------- Maps ETA (Google Maps + Dispatch Maps) ----------------
+def traffic_factor_for_hour(hour, weekday):
+    """Approximate Houston urban traffic multiplier when no Google Maps API key
+    is configured (weekday rush hours vs daytime vs night)."""
+    if weekday < 5:
+        if 7 <= hour <= 9 or 16 <= hour <= 19:
+            return 1.28
+        if 10 <= hour <= 15:
+            return 1.15
+    elif 11 <= hour <= 18:
+        return 1.12
+    return 1.05
+
+
+def estimate_maps_eta_local(dlat, dlng, slat, slng, fsl_travel_min=None,
+                            now_epoch_ms=None):
+    """Fast local dual-source Maps ETA estimate from driver -> service coords.
+
+    Returns both:
+      - google_min:   traffic-adjusted urban road driving ETA
+      - dispatch_min: street-level / dispatch-map free-flow ETA
+      - maps_eta_min: primary combined Maps ETA (Google traffic-aware)
+    Used immediately before external routing completes and as an offline
+    fallback so the Maps ETA column is always populated when GPS exists.
+    """
+    if None in (dlat, dlng, slat, slng):
+        return None
+    dist_m = haversine_m(dlat, dlng, slat, slng)
+    ts = now_epoch_ms if now_epoch_ms is not None else now_ms()
+    if dist_m <= AT_LOCATION_RADIUS_M:
+        return {
+            "google_min": 0.0,
+            "dispatch_min": 0.0,
+            "maps_eta_min": 0.0,
+            "road_km": round(dist_m / 1000.0, 2),
+            "google_source": "at_loc",
+            "dispatch_source": "at_loc",
+            "dlat": dlat, "dlng": dlng, "slat": slat, "slng": slng,
+            "ts": ts,
+            "live": False,
+        }
+    local_dt = dt.datetime.fromtimestamp(ts / 1000.0, ZONE)
+    tf = traffic_factor_for_hour(local_dt.hour, local_dt.weekday())
+    road_km = (dist_m / 1000.0) * 1.28
+    # Dispatch Maps (FSL street-level/aerial routing ~48 km/h free-flow)
+    dispatch_min = round(max(1.0, (road_km / 48.0) * 60.0 + 1.5), 1)
+    dispatch_src = "dispatch_est"
+    if fsl_travel_min is not None and fsl_travel_min > 0:
+        # Blend Salesforce's own dispatch travel estimate only when plausible
+        # relative to current distance (driver may have moved since dispatch)
+        if 0.4 * dispatch_min <= fsl_travel_min <= 2.5 * dispatch_min:
+            dispatch_min = round(float(fsl_travel_min), 1)
+            dispatch_src = "dispatch_fsl"
+    # Google Maps (traffic-aware urban road speed ~42 km/h * rush multiplier)
+    google_min = round(max(1.0, (road_km / 42.0) * 60.0 * tf + 2.0), 1)
+    return {
+        "google_min": google_min,
+        "dispatch_min": dispatch_min,
+        "maps_eta_min": google_min,
+        "road_km": round(road_km, 1),
+        "google_source": "google_est",
+        "dispatch_source": dispatch_src,
+        "dlat": dlat, "dlng": dlng, "slat": slat, "slng": slng,
+        "ts": ts,
+        "live": False,
+    }
+
+
+def fetch_osrm_eta(dlat, dlng, slat, slng, timeout=6):
+    """Query public OSRM road routing -> (duration_min, road_km) or (None, None)."""
+    url = (f"https://router.project-osrm.org/route/v1/driving/"
+           f"{dlng:.6f},{dlat:.6f};{slng:.6f},{slat:.6f}?overview=false")
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "FSL-Dispatch-Tracker/1.0"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        routes = data.get("routes") or []
+        if routes and routes[0].get("duration") is not None:
+            dur_min = round(max(0.5, float(routes[0]["duration"]) / 60.0), 1)
+            road_km = round(float(routes[0].get("distance", 0)) / 1000.0, 1)
+            return dur_min, road_km
+    except Exception:
+        pass
+    return None, None
+
+
+def fetch_google_maps_eta(dlat, dlng, slat, slng, api_key, timeout=6):
+    """Query Google Maps Distance Matrix API (live traffic) -> (duration_min, road_km)."""
+    if not api_key:
+        return None, None
+    from urllib.parse import urlencode
+    qs = urlencode({
+        "origins": f"{dlat:.6f},{dlng:.6f}",
+        "destinations": f"{slat:.6f},{slng:.6f}",
+        "departure_time": "now",
+        "traffic_model": "best_guess",
+        "key": api_key,
+    })
+    url = "https://maps.googleapis.com/maps/api/distancematrix/json?" + qs
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        rows = data.get("rows") or []
+        elems = (rows[0].get("elements") or []) if rows else []
+        if elems and elems[0].get("status") == "OK":
+            el = elems[0]
+            dur = (el.get("duration_in_traffic") or el.get("duration") or {}).get("value")
+            dist = (el.get("distance") or {}).get("value")
+            if dur is not None:
+                return round(max(0.5, float(dur) / 60.0), 1), (
+                    round(float(dist) / 1000.0, 1) if dist is not None else None)
+    except Exception:
+        pass
+    return None, None
+
+
+def compute_live_maps_eta(dlat, dlng, slat, slng, fsl_travel_min=None,
+                          api_key="", now_epoch_ms=None):
+    """Compute live dual-engine Maps ETA (Google Maps + Dispatch Maps).
+
+    - Dispatch Maps: OSRM street-level routing (free-flow road network, matching
+      FSL dispatch map routing), falling back to FSL travel estimate / local SLR.
+    - Google Maps: live-traffic Google Maps Distance Matrix when an API key is
+      configured (env GOOGLE_MAPS_API_KEY or settings.google_maps_api_key), else
+      OSRM road duration calibrated by Central-time urban traffic factor.
+    """
+    base = estimate_maps_eta_local(dlat, dlng, slat, slng, fsl_travel_min, now_epoch_ms)
+    if not base or base["google_source"] == "at_loc":
+        return base
+    ts = base["ts"]
+    local_dt = dt.datetime.fromtimestamp(ts / 1000.0, ZONE)
+    tf = traffic_factor_for_hour(local_dt.hour, local_dt.weekday())
+
+    osrm_min, osrm_km = fetch_osrm_eta(dlat, dlng, slat, slng)
+    if osrm_min is not None:
+        base["dispatch_min"] = osrm_min
+        base["dispatch_source"] = "dispatch_osrm"
+        if osrm_km is not None:
+            base["road_km"] = osrm_km
+        base["google_min"] = round(max(1.0, osrm_min * tf), 1)
+        base["google_source"] = "google_traffic_est"
+        base["live"] = True
+
+    key = (api_key or SETTINGS.get("google_maps_api_key")
+           or os.environ.get("GOOGLE_MAPS_API_KEY") or "").strip()
+    if key:
+        g_min, g_km = fetch_google_maps_eta(dlat, dlng, slat, slng, key)
+        if g_min is not None:
+            base["google_min"] = g_min
+            base["google_source"] = "google_api"
+            if g_km is not None:
+                base["road_km"] = g_km
+            base["live"] = True
+
+    base["maps_eta_min"] = base["google_min"]
+    return base
+
+
+# ---------------- Online ML: En Route ETA vs Actual Arrival ----------------
+class DriverEtaML:
+    """Pure-Python online machine learning model that:
+      1. Captures the initial Maps ETA at the start of En Route for each call.
+      2. When the driver arrives on location, compares actual travel time vs
+         that initial Maps ETA and flags arrivals late by > ML_LATE_THRESHOLD_MIN.
+      3. Trains an online ridge-regularized linear model + Empirical Bayes
+         per-driver residual / Beta-Binomial lateness estimator so we know
+         which drivers habitually arrive late (1x, 2x, 3x...) and predict
+         calibrated arrival times.
+    """
+    def __init__(self, path=None):
+        self.path = path
+        # Feature weights for [1, maps_eta_min, dist_km, sin(h), cos(h), is_rush]
+        self.weights = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        self.n_samples = 0
+        self.drivers = {}         # driver_id -> stats dict
+        self.enroute_starts = {}  # sa_id -> trip record
+        if path:
+            self.load(path)
+
+    def load(self, path=None):
+        p = path or self.path
+        if not p:
+            return
+        self.path = p
+        try:
+            with open(p, encoding="utf-8") as f:
+                data = json.load(f)
+            w = data.get("weights")
+            if isinstance(w, list) and len(w) == 6:
+                self.weights = [float(x) for x in w]
+            self.n_samples = int(data.get("n_samples") or 0)
+            self.drivers = dict(data.get("drivers") or {})
+            self.enroute_starts = dict(data.get("enroute_starts") or {})
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print("ml load failed:", e, flush=True)
+
+    def save(self):
+        if not self.path:
+            return
+        try:
+            # Prune completed trip records older than 48h to keep file compact
+            cutoff = now_ms() - 48 * 3600 * 1000
+            trimmed = {
+                sid: tr for sid, tr in self.enroute_starts.items()
+                if not tr.get("completed") or (tr.get("arrived_at") or tr.get("started_at") or 0) >= cutoff
+            }
+            self.enroute_starts = trimmed
+            with open(self.path, "w", encoding="utf-8") as f:
+                json.dump({
+                    "weights": self.weights,
+                    "n_samples": self.n_samples,
+                    "drivers": self.drivers,
+                    "enroute_starts": self.enroute_starts,
+                }, f, ensure_ascii=False, indent=1)
+        except Exception as e:
+            print("ml save failed:", e, flush=True)
+
+    @staticmethod
+    def _features(maps_eta_min, dist_km, hour, weekday):
+        ang = 2.0 * math.pi * (hour / 24.0)
+        is_rush = 1.0 if (weekday < 5 and (7 <= hour <= 9 or 16 <= hour <= 19)) else 0.0
+        return [
+            1.0,
+            float(maps_eta_min or 0.0),
+            float(dist_km or 0.0),
+            math.sin(ang),
+            math.cos(ang),
+            is_rush,
+        ]
+
+    def predict(self, driver_id, maps_eta_min, dist_km=0.0, now_epoch_ms=None):
+        """Return ML-calibrated travel time (minutes) for this driver & trip."""
+        if maps_eta_min is None:
+            return None
+        ts = now_epoch_ms if now_epoch_ms is not None else now_ms()
+        local_dt = dt.datetime.fromtimestamp(ts / 1000.0, ZONE)
+        feats = self._features(maps_eta_min, dist_km or 0.0, local_dt.hour, local_dt.weekday())
+        global_pred = sum(w * x for w, x in zip(self.weights, feats))
+        # Empirical Bayes shrinkage for driver-specific delay bias
+        d = self.drivers.get(driver_id) if driver_id else None
+        driver_bias = 0.0
+        if d and d.get("trips", 0) > 0:
+            n_d = float(d["trips"])
+            shrink = n_d / (n_d + 3.0)
+            driver_bias = shrink * float(d.get("ema_delay_min") or 0.0)
+        pred = max(0.0, global_pred + driver_bias)
+        return round(pred, 1)
+
+    def driver_profile(self, driver_id):
+        """Learned lateness profile for a driver."""
+        d = self.drivers.get(driver_id) if driver_id else None
+        if not d or not d.get("trips"):
+            return {
+                "trips": 0,
+                "late_count": 0,
+                "on_time_count": 0,
+                "avg_delay_min": None,
+                "ema_delay_min": None,
+                "late_prob": None,
+                "streak_late": 0,
+                "last_late_call": None,
+                "last_late_min": None,
+                "last_late_ts": None,
+            }
+        trips = int(d.get("trips") or 0)
+        late_count = int(d.get("late_count") or 0)
+        avg_delay = round(float(d.get("total_delay_min") or 0.0) / trips, 1) if trips else None
+        # Beta(0.5, 1.5) posterior probability of arriving >10m late
+        late_prob = round((late_count + 0.5) / (trips + 2.0), 2)
+        return {
+            "trips": trips,
+            "late_count": late_count,
+            "on_time_count": max(0, trips - late_count),
+            "avg_delay_min": avg_delay,
+            "ema_delay_min": round(float(d.get("ema_delay_min") or 0.0), 1),
+            "late_prob": late_prob,
+            "streak_late": int(d.get("streak_late") or 0),
+            "last_late_call": d.get("last_late_call"),
+            "last_late_min": d.get("last_late_min"),
+            "last_late_ts": d.get("last_late_ts"),
+        }
+
+    def record_enroute_start(self, sa_id, svc, pos, maps_eta_info, started_at):
+        """Capture initial Maps ETA when a call begins En Route."""
+        if not sa_id or not maps_eta_info or sa_id in self.enroute_starts:
+            return self.enroute_starts.get(sa_id)
+        init_eta = maps_eta_info.get("maps_eta_min")
+        if init_eta is None:
+            return None
+        ts = int(started_at or now_ms())
+        local_dt = dt.datetime.fromtimestamp(ts / 1000.0, ZONE)
+        dist_km = round(
+            haversine_m(pos["lat"], pos["lng"], svc["lat"], svc["lng"]) / 1000.0, 2
+        ) if (pos and pos.get("lat") is not None and svc.get("lat") is not None) else 0.0
+        driver_id = svc.get("resource_id")
+        ml_pred = self.predict(driver_id, init_eta, dist_km, ts)
+        trip = {
+            "sa_id": sa_id,
+            "call_id": svc.get("call_id"),
+            "driver_id": driver_id,
+            "driver_name": svc.get("resource_name"),
+            "started_at": ts,
+            "start_lat": pos.get("lat") if pos else None,
+            "start_lng": pos.get("lng") if pos else None,
+            "svc_lat": svc.get("lat"),
+            "svc_lng": svc.get("lng"),
+            "dist_km": dist_km,
+            "initial_google_eta_min": maps_eta_info.get("google_min"),
+            "initial_dispatch_eta_min": maps_eta_info.get("dispatch_min"),
+            "initial_maps_eta_min": float(init_eta),
+            "initial_live": bool(maps_eta_info.get("live")),
+            "expected_arrival_ms": int(ts + float(init_eta) * 60000),
+            "ml_predicted_min": ml_pred,
+            "hour": local_dt.hour,
+            "weekday": local_dt.weekday(),
+            "completed": False,
+            "actual_min": None,
+            "delay_min": None,
+            "late": False,
+            "arrived_at": None,
+        }
+        self.enroute_starts[sa_id] = trip
+        self.save()
+        return trip
+
+    def maybe_upgrade_enroute_start(self, sa_id, maps_eta_info, now_epoch_ms=None):
+        """If the start snapshot used a local estimate and a live Google/OSRM
+        ETA arrives within 2 minutes of En Route start, upgrade the baseline."""
+        trip = self.enroute_starts.get(sa_id)
+        if not trip or trip.get("completed") or trip.get("initial_live"):
+            return
+        if not maps_eta_info or not maps_eta_info.get("live"):
+            return
+        ts = now_epoch_ms if now_epoch_ms is not None else now_ms()
+        if ts - trip["started_at"] > 120000:
+            return
+        init_eta = maps_eta_info.get("maps_eta_min")
+        if init_eta is None:
+            return
+        trip["initial_google_eta_min"] = maps_eta_info.get("google_min")
+        trip["initial_dispatch_eta_min"] = maps_eta_info.get("dispatch_min")
+        trip["initial_maps_eta_min"] = float(init_eta)
+        trip["initial_live"] = True
+        trip["expected_arrival_ms"] = int(trip["started_at"] + float(init_eta) * 60000)
+        trip["ml_predicted_min"] = self.predict(
+            trip.get("driver_id"), init_eta, trip.get("dist_km") or 0.0, trip["started_at"])
+        self.save()
+
+    def record_arrival(self, sa_id, arrived_at, driver_id=None, driver_name=None, call_id=None):
+        """Compare actual travel time against initial En Route Maps ETA,
+        flag if late by > ML_LATE_THRESHOLD_MIN, and update ML weights + driver stats."""
+        trip = self.enroute_starts.get(sa_id)
+        if not trip or trip.get("completed"):
+            return None
+        arr_ms = int(arrived_at or now_ms())
+        actual_min = (arr_ms - trip["started_at"]) / 60000.0
+        if actual_min < 0.0 or actual_min > 360.0:
+            return None
+        init_eta = float(trip["initial_maps_eta_min"])
+        delay_min = round(actual_min - init_eta, 1)
+        is_late = delay_min > ML_LATE_THRESHOLD_MIN
+        did = driver_id or trip.get("driver_id")
+        dname = driver_name or trip.get("driver_name")
+        cid = call_id or trip.get("call_id")
+
+        trip["completed"] = True
+        trip["arrived_at"] = arr_ms
+        trip["actual_min"] = round(actual_min, 1)
+        trip["delay_min"] = delay_min
+        trip["late"] = is_late
+
+        # Online Ridge-regularized SGD update on global travel-time model
+        feats = self._features(init_eta, trip.get("dist_km") or 0.0,
+                               trip.get("hour", 12), trip.get("weekday", 2))
+        pred = sum(w * x for w, x in zip(self.weights, feats))
+        err = max(-45.0, min(45.0, actual_min - pred))  # Huber-like clip
+        norm_sq = sum(x * x for x in feats) + 1.0
+        lr = 0.08 / (1.0 + 0.02 * self.n_samples)
+        reg = 0.005
+        # Regularize toward prior [0, 1, 0, 0, 0, 0]
+        prior = [0.0, 1.0, 0.0, 0.0, 0.0, 0.0]
+        self.weights = [
+            round(w + lr * (err * x / norm_sq - reg * (w - p)), 6)
+            for w, x, p in zip(self.weights, feats, prior)
+        ]
+        self.n_samples += 1
+
+        # Update per-driver statistics
+        if did:
+            d = self.drivers.setdefault(did, {
+                "name": dname or did,
+                "trips": 0,
+                "late_count": 0,
+                "total_delay_min": 0.0,
+                "ema_delay_min": 0.0,
+                "streak_late": 0,
+                "last_late_call": None,
+                "last_late_min": None,
+                "last_late_ts": None,
+                "history": [],
+            })
+            if dname:
+                d["name"] = dname
+            prev_trips = int(d.get("trips") or 0)
+            d["trips"] = prev_trips + 1
+            d["total_delay_min"] = round(float(d.get("total_delay_min") or 0.0) + delay_min, 2)
+            if prev_trips == 0:
+                d["ema_delay_min"] = round(delay_min, 2)
+            else:
+                d["ema_delay_min"] = round(0.35 * delay_min + 0.65 * float(d.get("ema_delay_min") or 0.0), 2)
+            if is_late:
+                d["late_count"] = int(d.get("late_count") or 0) + 1
+                d["streak_late"] = int(d.get("streak_late") or 0) + 1
+                d["last_late_call"] = cid
+                d["last_late_min"] = delay_min
+                d["last_late_ts"] = arr_ms
+            else:
+                d["streak_late"] = 0
+            hist = list(d.get("history") or [])
+            hist.append({
+                "call_id": cid,
+                "sa_id": sa_id,
+                "initial_eta_min": round(init_eta, 1),
+                "actual_min": round(actual_min, 1),
+                "delay_min": delay_min,
+                "late": is_late,
+                "ts": arr_ms,
+            })
+            d["history"] = hist[-30:]
+
+        self.save()
+        prof = self.driver_profile(did)
+        return {
+            "sa_id": sa_id,
+            "call_id": cid,
+            "driver_id": did,
+            "driver_name": dname,
+            "initial_eta_min": round(init_eta, 1),
+            "actual_min": round(actual_min, 1),
+            "delay_min": delay_min,
+            "late": is_late,
+            "late_count": prof["late_count"],
+            "total_trips": prof["trips"],
+        }
+
+
+# ---------------- Priority Ordering ----------------
+def row_priority_tier(row):
+    """8-tier operational dispatch priority (0 = highest, 7 = lowest):
+      0: Dispatched > 10 min
+      1: En Route standstill > 10 min
+      2: En Route passed ETA (given or calculated)
+      3: En Route with ETA risk (Maps ETA > given ETA + 10 min)
+      4: Dispatched < 10 min and not moving
+      5: Normal Dispatched
+      6: Normal En Route
+      7: Any other status (On Location, Tow Loaded, In Tow, Scheduled, Spotted, On RAP...)
+    """
+    status = row.get("status") or ""
+    chain_second = bool(row.get("chain_second"))
+    status_min = row.get("status_min")
+    moving = row.get("moving")
+    moving_min = row.get("moving_min")
+    alerts = set(row.get("alerts") or [])
+    disp_thr = builtin_threshold("DISPATCH_OVERDUE", "dispatch_min", DISPATCH_OVERDUE_MIN)
+    still_thr = builtin_threshold("STANDING_STILL", "wait_min", STANDSTILL_MIN)
+
+    if status == "Dispatched" and not chain_second:
+        if "DISPATCH_OVERDUE" in alerts or (status_min is not None and status_min >= disp_thr):
+            return 0
+    if status == "En Route":
+        if ("STANDING_STILL" in alerts or "FAR_AWAY" in alerts
+                or (moving == "STANDSTILL" and (moving_min or 0) >= still_thr)):
+            return 1
+        if row.get("eta_passed") or "ETA_EXPIRED" in alerts:
+            return 2
+        if row.get("eta_risk"):
+            return 3
+    if status == "Dispatched" and not chain_second:
+        if moving == "STANDSTILL":
+            return 4
+        return 5
+    if status == "Dispatched":
+        return 5
+    if status == "En Route":
+        return 6
+    return 7
+
+
+def row_priority_key(row, driver_order=None):
+    """Sort key putting highest-priority rows first with intuitive tie-breakers."""
+    tier = row.get("priority_tier")
+    if tier is None:
+        tier = row_priority_tier(row)
+    if tier == 0:
+        sub = -(row.get("status_min") or 0)
+    elif tier == 1:
+        sub = -(row.get("moving_min") or row.get("status_min") or 0)
+    elif tier == 2:
+        sub = -(row.get("eta_overdue_min") or row.get("status_min") or 0)
+    elif tier == 3:
+        sub = -(row.get("eta_risk_diff_min") or 0)
+    elif tier in (4, 5, 6):
+        sub = -(row.get("status_min") or 0)
+    else:
+        sub = (driver_order or {}).get(row.get("resource_id"), 10**6)
+    return (tier, sub, str(row.get("driver") or ""))
+
+
+# ---------------- Manual ETA Edit ----------------
+def set_manual_eta(state, sa_id, minutes=None, min_hi=None, clear=False):
+    """Set or clear a manual ETA (minutes remaining from now) for a service."""
+    if not state or not sa_id:
+        return {"ok": False, "err": "state or sa_id missing"}
+    sa_id = str(sa_id).strip()
+    svc = state.services.get(sa_id) or {}
+    parent_id = svc.get("parent_id")
+    if clear:
+        state.etas.pop(sa_id, None)
+        if parent_id and (state.etas.get(parent_id) or {}).get("source") == "manual":
+            state.etas.pop(parent_id, None)
+        try:
+            with open(current_paths()["etas"], "w", encoding="utf-8") as f:
+                json.dump(state.etas, f)
+        except Exception:
+            pass
+        state.log_event("eta_manual_clear", sa_id=sa_id, call_id=svc.get("call_id"))
+        return {"ok": True, "cleared": True}
+    try:
+        lo = float(minutes)
+    except (TypeError, ValueError):
+        return {"ok": False, "err": "minutes must be a number"}
+    if lo < 0 or lo > 720:
+        return {"ok": False, "err": "minutes must be between 0 and 720"}
+    hi = lo
+    if min_hi is not None and str(min_hi).strip() != "":
+        try:
+            hi = float(min_hi)
+        except (TypeError, ValueError):
+            return {"ok": False, "err": "max minutes must be a number"}
+        if hi < lo or hi > 720:
+            return {"ok": False, "err": "max minutes must be >= minutes and <= 720"}
+    now = now_ms()
+    lo_i, hi_i = int(round(lo)), int(round(hi))
+    text = f"ETA {lo_i} MIN" if hi_i == lo_i else f"ETA {lo_i}-{hi_i} MIN"
+    entry = {
+        "low": int(now + lo * 60000),
+        "high": int(now + hi * 60000),
+        "posted": now,
+        "text": text,
+        "source": "manual",
+    }
+    state.etas[sa_id] = entry
+    try:
+        with open(current_paths()["etas"], "w", encoding="utf-8") as f:
+            json.dump(state.etas, f)
+    except Exception:
+        pass
+    state.log_event("eta_manual", sa_id=sa_id, call_id=svc.get("call_id"),
+                    minutes=lo, min_hi=hi, low=entry["low"], high=entry["high"])
+    return {"ok": True, "eta": entry}
+
+
+def copy_to_system_clipboard(text):
+    """Best-effort OS clipboard copy for the local machine (auto-copy share link)."""
+    if not text:
+        return False
+    cmds = []
+    if sys.platform == "win32":
+        cmds = [["clip"]]
+    elif sys.platform == "darwin":
+        cmds = [["pbcopy"]]
+    else:
+        for exe, args in (("wl-copy", []), ("xclip", ["-selection", "clipboard"]), ("xsel", ["-b"])):
+            p = shutil.which(exe)
+            if p:
+                cmds.append([p] + args)
+    for cmd in cmds:
+        try:
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            p.communicate(input=text.encode("utf-8"), timeout=3)
+            if p.returncode == 0:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 # ---------------- state ----------------
 class State:
     def __init__(self):
@@ -829,6 +1439,36 @@ class State:
         self.dropoff_fetch = {}     # sa_id -> last attempt ts
         self.last_movement = {} # resource_id -> "MOVING" | "STANDSTILL" | None
         self.driver_order = {}  # resource_id -> console/gantt appearance order
+        self.maps_eta_cache = {}  # sa_id -> cached dual Maps ETA dict
+        self.ml = DriverEtaML(current_paths()["ml"])
+
+    def _ml(self):
+        ml = getattr(self, "ml", None)
+        if ml is None:
+            ml = DriverEtaML(None)
+            self.ml = ml
+        return ml
+
+    def _maps_eta_for(self, svc, pos, now=None):
+        """Return dual Maps ETA dict (Google Maps + Dispatch Maps) for svc/pos."""
+        if not pos or pos.get("lat") is None or svc.get("lat") is None:
+            return None
+        ts = now if now is not None else now_ms()
+        dist_m = haversine_m(pos["lat"], pos["lng"], svc["lat"], svc["lng"])
+        if dist_m <= AT_LOCATION_RADIUS_M:
+            return estimate_maps_eta_local(pos["lat"], pos["lng"], svc["lat"], svc["lng"],
+                                           svc.get("fsl_travel_min"), ts)
+        cache = getattr(self, "maps_eta_cache", None)
+        sa_id = svc.get("sa_id")
+        if cache and sa_id in cache:
+            c = cache[sa_id]
+            moved = haversine_m(pos["lat"], pos["lng"], c["dlat"], c["dlng"])
+            svc_moved = haversine_m(svc["lat"], svc["lng"], c["slat"], c["slng"])
+            age_ms = ts - (c.get("ts") or 0)
+            if moved <= MAPS_ETA_MOVE_M and svc_moved <= 50 and age_ms <= MAPS_ETA_REFRESH_S * 3000:
+                return c
+        return estimate_maps_eta_local(pos["lat"], pos["lng"], svc["lat"], svc["lng"],
+                                       svc.get("fsl_travel_min"), ts)
 
     def log_event(self, kind, **kw):
         rec = {"ts": now_ms(), "kind": kind, **kw}
@@ -926,6 +1566,13 @@ class State:
                           or (svc.get("ServiceTerritory") or {}).get("Name")),
             "territory_id": (f.get("ServiceTerritoryId")
                              or (svc.get("ServiceTerritory") or {}).get("Id")),
+            "fsl_travel_min": (
+                _coerce_float(f.get("FSL__EstimatedTravelTime__c"))
+                or _coerce_float(f.get("FSL__Approximate_Travel_Time_From__c"))
+                or _coerce_float(f.get("EstimatedTravelTime"))
+                or _coerce_float(f.get("ApproximateTravelTimeFrom"))
+                or _coerce_float(f.get("FSL__EstTravelTime__c"))
+            ),
         })
 
         # roster: remember every resource id ever seen (survives restarts) so the
@@ -993,6 +1640,26 @@ class State:
         # trim status history
         rec["status_history"] = rec["status_history"][-50:]
         self.services[sa_id] = rec
+        # ---- ML trip tracking: record Maps ETA at En Route start, evaluate on arrival ----
+        try:
+            ml = self._ml()
+            rid = rec.get("resource_id")
+            d_obj = self.drivers.get(rid) if rid else None
+            d_pos = (d_obj or {}).get("pos") if isinstance(d_obj, dict) else None
+            if status == "En Route" and d_pos and d_pos.get("lat") is not None and rec.get("lat") is not None:
+                me = self._maps_eta_for(rec, d_pos, now_ms())
+                if me:
+                    ml.record_enroute_start(sa_id, rec, d_pos, me,
+                                            started_at=self.status_epoch(rec) or now_ms())
+            elif status in ARRIVED_STATUSES and sa_id in ml.enroute_starts:
+                arr_t = rec.get("arrived_at") or now_ms()
+                res_ml = ml.record_arrival(sa_id, arr_t, driver_id=rid,
+                                           driver_name=rec.get("resource_name"),
+                                           call_id=rec.get("call_id"))
+                if res_ml:
+                    self.log_event("ml_arrival", **res_ml)
+        except Exception:
+            pass
 
     def ingest_bulk(self, res):
         """Full-day loads (ResourceCalendar / initial Gantt): dict-shaped or list results."""
@@ -1095,6 +1762,8 @@ class State:
             self.terr_set = terrs
             ACCOUNT_KEY = sorted(terrs)[0][:15]
             self._scope_events()   # first load must scope too, not just switches
+            if getattr(self, "ml", None) is not None:
+                self.ml.path = current_paths()["ml"]
             return
         if terrs & self.terr_set:
             # overlap -> same account; adopt any new territories
@@ -1129,6 +1798,9 @@ class State:
         self.driver_order.clear()
         self.wo_cache.clear()
         self.dropoff_cache.clear()
+        if getattr(self, "maps_eta_cache", None) is not None:
+            self.maps_eta_cache.clear()
+        self.ml = DriverEtaML(current_paths()["ml"])
         self.cleared_log_list = getattr(self, "cleared_log_list", [])
         self.cleared_log_list.clear()
         load_settings()
@@ -1519,6 +2191,7 @@ class State:
                 "vehicle": s.get("vehicle"),
                 "driver": (s.get("resource_name") or
                            self.driver_name(s.get("resource_id"))),
+                "driver_phones": self.driver_phones(s.get("resource_id")),
                 "wait_min": wait,
                 "onscene_min": onscene,
                 "appt": s.get("appt"),
@@ -1692,11 +2365,84 @@ class State:
                 elif move_state is None:
                     # too few fresh pings to judge
                     move_state = None
-            rows.append({
+            # ---- Maps ETA (Google Maps + Dispatch Maps) & ML tracking ----
+            ml = self._ml()
+            sa_id = svc.get("sa_id")
+            maps_info = None
+            if status in ("Dispatched", "En Route", "Scheduled", "Spotted"):
+                maps_info = self._maps_eta_for(svc, pos, now)
+            if status == "En Route" and maps_info and sa_id:
+                if sa_id not in ml.enroute_starts:
+                    ml.record_enroute_start(sa_id, svc, pos, maps_info,
+                                            started_at=since or now)
+                else:
+                    ml.maybe_upgrade_enroute_start(sa_id, maps_info, now)
+            elif status in ARRIVED_STATUSES and sa_id and sa_id in ml.enroute_starts:
+                tr_chk = ml.enroute_starts[sa_id]
+                if not tr_chk.get("completed"):
+                    arr_t = svc.get("arrived_at") or since or now
+                    res_ml = ml.record_arrival(sa_id, arr_t, driver_id=rid,
+                                               driver_name=self.driver_name(rid),
+                                               call_id=svc.get("call_id"))
+                    if res_ml:
+                        try:
+                            self.log_event("ml_arrival", **res_ml)
+                        except Exception:
+                            pass
+
+            maps_eta_min = maps_info["maps_eta_min"] if maps_info else None
+            google_eta_min = maps_info["google_min"] if maps_info else None
+            dispatch_eta_min = maps_info["dispatch_min"] if maps_info else None
+            maps_eta_at = (ms_to_central(int(now + maps_eta_min * 60000))
+                           if maps_eta_min is not None else None)
+            ml_eta_min = (ml.predict(rid, maps_eta_min,
+                                     (dist_m / 1000.0) if dist_m is not None else 0.0, now)
+                          if maps_eta_min is not None else None)
+            trip = ml.enroute_starts.get(sa_id) if sa_id else None
+            enroute_start_eta_min = trip.get("initial_maps_eta_min") if trip else None
+
+            # ---- ETA passed (given OR calculated) & ETA risk (>10m diff) ----
+            given_eta_active = bool(eta is not None and not eta_stale and not svc.get("chain_second"))
+            given_eta_passed = bool(given_eta_active and now > eta["high"])
+            calc_eta_passed = bool(
+                status == "En Route"
+                and trip and not trip.get("completed")
+                and trip.get("expected_arrival_ms")
+                and now > trip["expected_arrival_ms"]
+                and (dist_m is None or dist_m > AT_LOCATION_RADIUS_M)
+            )
+            eta_passed = given_eta_passed or calc_eta_passed
+            overdue_cands = []
+            if given_eta_passed:
+                overdue_cands.append((now - eta["high"]) / 60000.0)
+            if calc_eta_passed:
+                overdue_cands.append((now - trip["expected_arrival_ms"]) / 60000.0)
+            eta_overdue_min = round(max(overdue_cands), 1) if overdue_cands else None
+
+            eta_risk = False
+            eta_risk_diff_min = None
+            if (status in ("Dispatched", "En Route")
+                    and given_eta_active and not given_eta_passed
+                    and maps_eta_min is not None):
+                given_rem_min = (eta["high"] - now) / 60000.0
+                diff_min = round(maps_eta_min - given_rem_min, 1)
+                if diff_min > ETA_RISK_DIFF_MIN:
+                    eta_risk = True
+                    eta_risk_diff_min = diff_min
+
+            ml_prof = ml.driver_profile(rid)
+            arrival_late_min = (
+                trip.get("delay_min")
+                if (trip and trip.get("completed") and trip.get("late"))
+                else None
+            )
+
+            row_obj = {
                 "driver": self.driver_name(rid),
                 "driver_phones": self.driver_phones(rid),
+                "member_phone": svc.get("phone"),
                 "resource_id": rid,
-                "sa_id": svc.get("sa_id"),
+                "sa_id": sa_id,
                 "group": (svc.get("territory") or "").strip(),
                 "call_id": svc.get("call_id"),
                 "appt": svc.get("appt"),
@@ -1710,6 +2456,33 @@ class State:
                 "eta_stale": eta_stale,
                 "eta_low": eta["low"] if eta else None,
                 "eta_high": eta["high"] if eta else None,
+                "eta_source": eta.get("source") if eta else None,
+                "maps_eta_min": maps_eta_min,
+                "google_eta_min": google_eta_min,
+                "dispatch_eta_min": dispatch_eta_min,
+                "maps_eta_at": maps_eta_at,
+                "google_eta_source": maps_info["google_source"] if maps_info else None,
+                "dispatch_eta_source": maps_info["dispatch_source"] if maps_info else None,
+                "ml_eta_min": ml_eta_min,
+                "enroute_start_eta_min": enroute_start_eta_min,
+                "eta_passed": eta_passed,
+                "given_eta_passed": given_eta_passed,
+                "calc_eta_passed": calc_eta_passed,
+                "eta_overdue_min": eta_overdue_min,
+                "eta_risk": eta_risk,
+                "eta_risk_diff_min": eta_risk_diff_min,
+                "ml_late_count": ml_prof["late_count"],
+                "ml_trips": ml_prof["trips"],
+                "ml_avg_delay_min": ml_prof["avg_delay_min"],
+                "ml_late_prob": ml_prof["late_prob"],
+                "ml_streak_late": ml_prof["streak_late"],
+                "ml_last_late_call": ml_prof["last_late_call"],
+                "ml_last_late_min": ml_prof["last_late_min"],
+                "arrival_late_min": arrival_late_min,
+                "driver_lat": pos.get("lat"),
+                "driver_lng": pos.get("lng"),
+                "svc_lat": svc.get("lat"),
+                "svc_lng": svc.get("lng"),
                 "status_min": round((now - since) / 60000, 1) if since else None,
                 "address": svc.get("street"),
                 "dropoff": self._dropoff_of(svc),
@@ -1724,9 +2497,10 @@ class State:
                 "red_alert": console_red_alert(svc.get("gantt_color")),
                 "alerts": [alert_label(a) for k, a in alerts.items()
                            if a["driver_id"] == rid],
-            })
-        rows.sort(key=lambda r: (self.driver_order.get(r["resource_id"], 10**6),
-                                 str(r["driver"] or "")))
+            }
+            row_obj["priority_tier"] = row_priority_tier(row_obj)
+            rows.append(row_obj)
+        rows.sort(key=lambda r: row_priority_key(r, getattr(self, "driver_order", None)))
         return {
             "generated_at": now,
             "generated_central": ms_to_central(now),
@@ -1884,8 +2658,14 @@ def _share_reader(proc):
             if SHARE.get("url") is None:
                 m = re.search(r"https://[a-z0-9][a-z0-9-]*\.trycloudflare\.com", line)
                 if m:
+                    url = m.group(0)
                     with SHARE_LOCK:
-                        SHARE["url"] = m.group(0)
+                        SHARE["url"] = url
+                    # Auto-copy newly generated share link on the local machine
+                    try:
+                        copy_to_system_clipboard(url)
+                    except Exception:
+                        pass
     except Exception:
         pass
     with SHARE_LOCK:
@@ -2687,6 +3467,57 @@ async def run():
                     print("watchdog error:", traceback.format_exc()[:300],
                           flush=True)
 
+        async def maps_eta_loop():
+            """Refresh live dual-engine Maps ETAs (Google Maps + Dispatch Maps)
+            in the background without ever blocking the snapshot loop."""
+            loop = asyncio.get_running_loop()
+            while True:
+                await asyncio.sleep(15)
+                try:
+                    if (now_ms() - state.last_data_ts) / 1000 > 600:
+                        continue
+                    now = now_ms()
+                    rids = {s["resource_id"] for s in state.services.values()
+                            if not state.cleared(s) and not state.future_day(s)
+                            and not state.is_external(s)
+                            and s.get("resource_id")}
+                    updated = 0
+                    for rid in rids:
+                        if updated >= 4:
+                            break
+                        svc = state.first_service(rid)
+                        if not svc or svc.get("status") not in ("Dispatched", "En Route",
+                                                                 "Scheduled", "Spotted"):
+                            continue
+                        pos = (state.drivers.get(rid) or {}).get("pos") or {}
+                        if pos.get("lat") is None or svc.get("lat") is None:
+                            continue
+                        sa_id = svc.get("sa_id")
+                        cached = state.maps_eta_cache.get(sa_id)
+                        if cached:
+                            moved = haversine_m(pos["lat"], pos["lng"],
+                                                cached["dlat"], cached["dlng"])
+                            svc_moved = haversine_m(svc["lat"], svc["lng"],
+                                                    cached["slat"], cached["slng"])
+                            age_s = (now - (cached.get("ts") or 0)) / 1000.0
+                            if moved < MAPS_ETA_MOVE_M and svc_moved < 50 and age_s < MAPS_ETA_REFRESH_S:
+                                continue
+                        info = await loop.run_in_executor(
+                            None,
+                            compute_live_maps_eta,
+                            pos["lat"], pos["lng"], svc["lat"], svc["lng"],
+                            svc.get("fsl_travel_min"), "", now,
+                        )
+                        if info:
+                            state.maps_eta_cache[sa_id] = info
+                            if svc.get("status") == "En Route":
+                                state._ml().maybe_upgrade_enroute_start(sa_id, info, now)
+                        updated += 1
+                        await asyncio.sleep(0.5)
+                except Exception:
+                    print("maps eta error:", traceback.format_exc()[:300], flush=True)
+                    await asyncio.sleep(30)
+
         reader_task = asyncio.create_task(reader())
         await call("Target.setAutoAttach",
                    {"autoAttach": True, "waitForDebuggerOnStart": False,
@@ -2700,8 +3531,9 @@ async def run():
         do_task = asyncio.create_task(dropoff_loop())
         gb_task = asyncio.create_task(gantt_backfill_loop())
         rp_task = asyncio.create_task(reroute_popup_loop())
+        me_task = asyncio.create_task(maps_eta_loop())
         await asyncio.gather(reader_task, snap_task, wd_task, eta_task, wo_task,
-                             ft_task, do_task, gb_task, rp_task)
+                             ft_task, do_task, gb_task, rp_task, me_task)
 
 
 if __name__ == "__main__":
@@ -2780,8 +3612,28 @@ if __name__ == "__main__":
                 self.end_headers()
                 self.wfile.write(out)
                 return
+            if path == "/ml":
+                ml = STATE_REF._ml() if STATE_REF else DriverEtaML(current_paths()["ml"])
+                summary = {
+                    "n_samples": ml.n_samples,
+                    "weights": ml.weights,
+                    "drivers": {
+                        did: {"name": d.get("name"), **ml.driver_profile(did),
+                              "recent": (d.get("history") or [])[-10:]}
+                        for did, d in ml.drivers.items()
+                    },
+                }
+                out = json.dumps(summary).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             if path == "/settings":
                 # read-only view of mute prefs so any viewer's gear menu stays in sync
+                local_req = not share_from_tunnel(self.headers)
+                gkey = SETTINGS.get("google_maps_api_key", "")
                 out = json.dumps({"muted_types": SETTINGS.get("muted_types", []),
                                   "muted_drivers": SETTINGS.get("muted_drivers", []),
                                   "rules": SETTINGS.get("rules", []),
@@ -2789,7 +3641,10 @@ if __name__ == "__main__":
                                   "builtin_overrides": SETTINGS.get("builtin_overrides", {}),
                                   "numeric_names_external": SETTINGS.get("numeric_names_external", True),
                                   "kmi_show": SETTINGS.get("kmi_show", False),
-                                  "close_reroute_popups": SETTINGS.get("close_reroute_popups", False)}).encode()
+                                  "close_reroute_popups": SETTINGS.get("close_reroute_popups", False),
+                                  "group_by_territory": SETTINGS.get("group_by_territory", False),
+                                  "google_maps_api_key_set": bool(gkey or os.environ.get("GOOGLE_MAPS_API_KEY")),
+                                  "google_maps_api_key": gkey if local_req else ""}).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(out)))
@@ -2834,6 +3689,35 @@ if __name__ == "__main__":
                 self.end_headers()
                 self.wfile.write(out)
                 return
+            if path == "/eta":
+                try:
+                    n = int(self.headers.get("Content-Length", 0))
+                    body = json.loads(self.rfile.read(n) or b"{}")
+                    res = set_manual_eta(
+                        STATE_REF,
+                        body.get("sa_id"),
+                        minutes=body.get("minutes"),
+                        min_hi=body.get("min_hi"),
+                        clear=bool(body.get("clear")),
+                    )
+                    if res.get("ok") and STATE_REF is not None:
+                        try:
+                            snap = STATE_REF.snapshot()
+                            snap["login_required"] = STATE_REF.login_required
+                            with open(current_paths()["state"], "w", encoding="utf-8") as f:
+                                json.dump(snap, f, ensure_ascii=False, indent=1)
+                        except Exception:
+                            pass
+                    out = json.dumps(res).encode()
+                    self.send_response(200 if res.get("ok") else 400)
+                except Exception as e:
+                    out = json.dumps({"ok": False, "err": str(e)}).encode()
+                    self.send_response(400)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+                return
             if path != "/settings":
                 self.send_error(404, "Not found")
                 return
@@ -2850,6 +3734,10 @@ if __name__ == "__main__":
                 SETTINGS["numeric_names_external"] = bool(body.get("numeric_names_external", True))
                 SETTINGS["kmi_show"] = bool(body.get("kmi_show", False))
                 SETTINGS["close_reroute_popups"] = bool(body.get("close_reroute_popups", False))
+                if "group_by_territory" in body:
+                    SETTINGS["group_by_territory"] = bool(body.get("group_by_territory", False))
+                if "google_maps_api_key" in body and not share_from_tunnel(self.headers):
+                    SETTINGS["google_maps_api_key"] = str(body.get("google_maps_api_key") or "").strip()
                 save_settings()
                 out = json.dumps({"ok": True}).encode()
                 self.send_response(200)

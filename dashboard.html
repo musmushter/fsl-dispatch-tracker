@@ -1,151 +1,471 @@
 <!DOCTYPE html>
-<html>
+<html data-theme="dark">
 <head>
 <meta charset="utf-8">
-<title>FSL Tracker v3.1</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FSL Tracker v3.2</title>
+<script>
+(function() {
+  try {
+    var saved = localStorage.getItem('fsl_theme');
+    if (saved === 'light' || saved === 'dark') {
+      document.documentElement.setAttribute('data-theme', saved);
+    }
+  } catch (e) {}
+})();
+</script>
 <style>
-  :root { --fg:#e8e8e8; --bg:#14161a; --card:#1e2127; --border:#33373f;
-          --red:#e5484d; --amber:#f5a623; --green:#46a758; --muted:#8b909c; }
+  :root {
+    --fg: #e8e8e8;
+    --bg: #14161a;
+    --card: #1e2127;
+    --card-alt: #252932;
+    --border: #33373f;
+    --red: #e5484d;
+    --amber: #f5a623;
+    --yellow: #facc15;
+    --green: #46a758;
+    --blue: #58a6ff;
+    --purple: #b39ddb;
+    --muted: #8b909c;
+    --group-bg: rgba(255,255,255,.06);
+    --alarm-bg: #3a1517;
+    --warn-bg: #33290f;
+    --risk-bg: rgba(250, 204, 21, 0.16);
+    --risk-border: #facc15;
+    --risk-glow: rgba(250, 204, 21, 0.55);
+    --cleared-fg: #c9cdd6;
+    --canceled-bg: #3a2f14;
+    --canceled-fg: #b9a77c;
+    --shadow: 0 12px 40px rgba(0,0,0,.5);
+    --backdrop: rgba(0,0,0,.55);
+    --st-disp-bg: #e5484d22; --st-disp-fg: #ff7d81;
+    --st-er-bg: #228b2222;   --st-er-fg: #6cd96c;
+    --st-ol-bg: #3a6ea522;   --st-ol-fg: #7ab3e8;
+    --st-rap-bg: #6b4fa022;  --st-rap-fg: #b39ddb;
+    --st-sch-bg: #8b909c22;  --st-sch-fg: #b9bec7;
+    --st-spt-bg: #f5a62322;  --st-spt-fg: #ffc35c;
+    --conn-ok-bg: #228b2233; --conn-ok-fg: #6cd96c;
+    --conn-bad-bg: #e5484d33;--conn-bad-fg: #ff7d81;
+    --phone-bg: rgba(255,255,255,.06);
+    --phone-hover: rgba(88,166,255,.18);
+  }
+  [data-theme="light"] {
+    --fg: #1b2028;
+    --bg: #f3f5f8;
+    --card: #ffffff;
+    --card-alt: #f8fafc;
+    --border: #d5dce6;
+    --red: #d92d35;
+    --amber: #c97a00;
+    --yellow: #eab308;
+    --green: #1f883d;
+    --blue: #0969da;
+    --purple: #6e40c9;
+    --muted: #5b6472;
+    --group-bg: rgba(15,23,42,.06);
+    --alarm-bg: #fdebec;
+    --warn-bg: #fef5df;
+    --risk-bg: #fef9c3;
+    --risk-border: #ca8a04;
+    --risk-glow: rgba(234, 179, 8, 0.55);
+    --cleared-fg: #334155;
+    --canceled-bg: #fef3c7;
+    --canceled-fg: #854d0e;
+    --shadow: 0 12px 32px rgba(15,23,42,.18);
+    --backdrop: rgba(15,23,42,.4);
+    --st-disp-bg: #fde8e8; --st-disp-fg: #b91c1c;
+    --st-er-bg: #dcfce7;   --st-er-fg: #15803d;
+    --st-ol-bg: #dbeafe;   --st-ol-fg: #1d4ed8;
+    --st-rap-bg: #ede9fe;  --st-rap-fg: #6d28d9;
+    --st-sch-bg: #e2e8f0;  --st-sch-fg: #475569;
+    --st-spt-bg: #fef3c7;  --st-spt-fg: #b45309;
+    --conn-ok-bg: #dcfce7; --conn-ok-fg: #15803d;
+    --conn-bad-bg: #fee2e2;--conn-bad-fg: #b91c1c;
+    --phone-bg: rgba(15,23,42,.05);
+    --phone-hover: rgba(9,105,218,.12);
+  }
+
   * { box-sizing: border-box; }
   html, body { width: 100%; max-width: 100%; overflow-x: hidden; }
-  body { font-family: 'Segoe UI', sans-serif; background: var(--bg); color: var(--fg);
-         margin: 0; padding: 14px; font-size: 13px; }
-  h1 { font-size: 15px; margin: 0 0 4px; display:flex; align-items:center; gap:10px;
+  body { font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+         background: var(--bg); color: var(--fg);
+         margin: 0; padding: 14px; font-size: 13px;
+         transition: background .18s ease, color .18s ease; }
+
+  h1 { font-size: 15px; margin: 0 0 6px; display:flex; align-items:center; gap:8px;
        flex-wrap: wrap; }
-  .meta { color: var(--muted); margin-bottom: 10px; }
+  .header-actions { margin-left: auto; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .meta { color: var(--muted); margin-bottom: 10px; font-size: 12px; }
   .alerts { margin-bottom: 12px; }
   .alert { padding: 8px 12px; border-radius: 6px; margin-bottom: 6px; font-weight: 600;
            border-left: 4px solid; }
-  .alert.urgent { background:#3a1517; border-color: var(--red); }
-#settings-backdrop { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55);
-            z-index:40; }
-#settings-backdrop.open { display:block; }
-#settings { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
-            z-index:41; width:min(560px, 92vw); max-height:84vh; overflow-y:auto;
-            background: var(--card); border:1px solid var(--border); border-radius:12px;
-            padding:16px 20px; font-size:13px; box-shadow:0 12px 40px rgba(0,0,0,.5); }
-#settings.open { display:block; }
-#settings h2 { margin:0 0 4px; font-size:15px; }
-#settings .sethint { color: var(--muted); font-size:11px; margin:4px 0; }
-#share-backdrop { display:none; position:fixed; inset:0; background:rgba(0,0,0,.55);
-            z-index:40; }
-#share-backdrop.open { display:block; }
-#share { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
-            z-index:41; width:min(520px, 92vw);
-            background: var(--card); border:1px solid var(--border); border-radius:12px;
-            padding:16px 20px; font-size:13px; box-shadow:0 12px 40px rgba(0,0,0,.5); }
-#share.open { display:block; }
-#share h2 { margin:0 0 4px; font-size:15px; }
-#share .sethint { color: var(--muted); font-size:11px; margin:4px 0; }
-#shareurl { width:100%; box-sizing:border-box; background:transparent; color:var(--fg);
-            border:1px solid var(--border); border-radius:6px; padding:6px 8px;
-            font-size:12px; margin:8px 0; }
-#share .row { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; }
-#settings label { margin-right:14px; cursor:pointer; white-space:nowrap; }
-.arow { display:flex; align-items:center; gap:10px; padding:7px 4px;
-        border-bottom:1px solid var(--border); }
-.arow:last-child { border-bottom:none; }
-.arow .aname { font-weight:600; }
-.arow .adef { color: var(--muted); font-size:11px; flex:1; }
-.abadge { display:inline-block; font-size:10px; border:1px solid var(--border);
-        color:var(--muted); border-radius:4px; padding:1px 6px; margin-left:6px; }
-.abtn { background:transparent; border:1px solid var(--border); color:var(--fg);
-        border-radius:6px; padding:3px 9px; cursor:pointer; font-size:12px; }
-.abtn:hover { border-color: var(--fg); }
-.abtn.warn { color: var(--red); }
-tr.groupheader td { background: rgba(255,255,255,.06); color: var(--fg);
-            font-weight: 700; font-size: 12px; letter-spacing: .4px;
-            padding: 4px 8px; border-top: 2px solid var(--border); }
-#settings select, #settings input { background:var(--bg); color:var(--fg);
-        border:1px solid var(--border); border-radius:5px; padding:3px 6px; font-size:12px; }
-  .alert.minor  { background:#3a2f14; border-color: var(--amber); }
+  .alert.urgent { background: var(--alarm-bg); border-color: var(--red); }
+  .alert.minor  { background: var(--warn-bg); border-color: var(--amber); }
   .alert .d { font-weight: 400; color: var(--muted); margin-left: 6px; }
+
+  /* Modals */
+  .modal-backdrop { display:none; position:fixed; inset:0; background: var(--backdrop); z-index:40; }
+  .modal-backdrop.open { display:block; }
+  .modal-panel { display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%);
+                 z-index:41; width:min(560px, 94vw); max-height:86vh; overflow-y:auto;
+                 background: var(--card); border:1px solid var(--border); border-radius:12px;
+                 padding:16px 20px; font-size:13px; box-shadow: var(--shadow); }
+  .modal-panel.open { display:block; }
+  .modal-panel h2 { margin:0 0 6px; font-size:15px; color: var(--fg); }
+  .sethint { color: var(--muted); font-size:11px; margin:4px 0; }
+  #shareurl { width:100%; box-sizing:border-box; background:var(--bg); color:var(--fg);
+              border:1px solid var(--border); border-radius:6px; padding:7px 9px;
+              font-size:12px; margin:8px 0; }
+  .row-btns { display:flex; gap:8px; margin-top:10px; flex-wrap:wrap; align-items:center; }
+  #settings label { margin-right:14px; cursor:pointer; white-space:nowrap; }
+  .arow { display:flex; align-items:center; gap:10px; padding:7px 4px;
+          border-bottom:1px solid var(--border); flex-wrap: wrap; }
+  .arow:last-child { border-bottom:none; }
+  .arow .aname { font-weight:600; }
+  .arow .adef { color: var(--muted); font-size:11px; flex:1; min-width: 180px; }
+  .abadge { display:inline-block; font-size:10px; border:1px solid var(--border);
+            color:var(--muted); border-radius:4px; padding:1px 6px; margin-left:4px; }
+  .abtn { background:transparent; border:1px solid var(--border); color:var(--fg);
+          border-radius:6px; padding:4px 10px; cursor:pointer; font-size:12px; }
+  .abtn:hover { border-color: var(--fg); }
+  .abtn.warn { color: var(--red); border-color: var(--red); }
+  .abtn.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  .abtn.copied { border-color: var(--green); color: var(--green); }
+  #settings select, #settings input[type="text"], #settings input[type="password"],
+  #etamodal input {
+    background: var(--bg); color: var(--fg); border:1px solid var(--border);
+    border-radius:6px; padding:5px 8px; font-size:12px;
+  }
+
+  /* Quick ETA presets */
+  .eta-presets { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0; }
+  .eta-chip { padding:4px 10px; border-radius:999px; border:1px solid var(--border);
+              background: var(--card-alt); color: var(--fg); cursor:pointer; font-size:12px; font-weight:600; }
+  .eta-chip:hover { border-color: var(--blue); color: var(--blue); }
+
+  /* Table View (Full-Size Desktop Main Tracker) */
   .tblwrap { width: 100%; overflow-x: auto; }
   table { width: 100%; table-layout: fixed; border-collapse: collapse;
-          background: var(--card); border-radius: 6px; overflow: hidden; }
-  th, td { padding: 6px 9px; text-align: left; border-bottom: 1px solid var(--border);
-           overflow: hidden; text-overflow: ellipsis; }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; }
-  /* column widths: percentages so the table always fits the viewport */
-  #drivertbl td:nth-child(1), #drivertbl td:nth-child(8), #drivertbl td:nth-child(9) { white-space: normal; }
-  #drivertbl td:nth-child(9) { word-break: break-word; }
-  #drivertbl th:nth-child(1), #drivertbl td:nth-child(1) { width: 8%; }   /* Driver */
-  #drivertbl th:nth-child(2), #drivertbl td:nth-child(2) { width: 72px; }    /* Call */
-  #drivertbl th:nth-child(3), #drivertbl td:nth-child(3) { width: 10%; }   /* Type */
-  #drivertbl th:nth-child(4), #drivertbl td:nth-child(4) { width: 6%; }    /* Status */
-  #drivertbl th:nth-child(5), #drivertbl td:nth-child(5) { width: 6%; }    /* Movement */
-  #drivertbl th:nth-child(6), #drivertbl td:nth-child(6) { width: 64px; }    /* In status */
-  #drivertbl th:nth-child(7), #drivertbl td:nth-child(7) { width: 10%; }   /* ETA */
-  #drivertbl th:nth-child(8), #drivertbl td:nth-child(8) { width: 15%; }   /* Vehicle */
-  #drivertbl th:nth-child(9), #drivertbl td:nth-child(9) { width: 21%; }   /* Address */
-  #drivertbl th:nth-child(10), #drivertbl td:nth-child(10) { width: 52px; }  /* Dist */
-  #drivertbl th:nth-child(11), #drivertbl td:nth-child(11) { width: 56px; }  /* GPS age */
-  #drivertbl td:nth-child(12) { white-space: normal; }
-  #drivertbl th:nth-child(12), #drivertbl td:nth-child(12) { width: 8%; }  /* Flags */
-  #drivertbl th:nth-child(13), #drivertbl td:nth-child(13) { width: 74px; }  /* Report btn */
-  #clearedwrap th:nth-child(1), #clearedwrap td:nth-child(1) { width: 7%; }  /* Cleared */
-  #clearedwrap th:nth-child(2), #clearedwrap td:nth-child(2) { width: 6%; }  /* Call */
-  #clearedwrap th:nth-child(3), #clearedwrap td:nth-child(3) { width: 11%; } /* Member */
-  #clearedwrap th:nth-child(4), #clearedwrap td:nth-child(4) { width: 12%; } /* Phone */
-  #clearedwrap th:nth-child(5), #clearedwrap td:nth-child(5) { width: 8%; }  /* Benefit */
-  #clearedwrap th:nth-child(6), #clearedwrap td:nth-child(6) { width: 10%; } /* Type */
-  #clearedwrap th:nth-child(7), #clearedwrap td:nth-child(7) { width: 15%; } /* Vehicle */
-  #clearedwrap th:nth-child(8), #clearedwrap td:nth-child(8) { width: 10%; } /* Driver */
-  #clearedwrap th:nth-child(9), #clearedwrap td:nth-child(9) { width: 9%; }  /* Waited */
-  #clearedwrap th:nth-child(10), #clearedwrap td:nth-child(10) { width: 6%; }/* On scene */
-  #clearedwrap th:nth-child(11), #clearedwrap td:nth-child(11) { width: 6%; }/* flag */
-  tr.alarm td { background: #3a1517; }
-  tr.warn td { background: #33290f; }
-  .flag { display: inline-block; padding: 1px 7px; border-radius: 9px; font-size: 11px;
-          font-weight: 700; margin-right: 3px; }
-  .flag.r { background: var(--red); color: white; }
+          background: var(--card); border-radius: 8px; overflow: hidden;
+          border: 1px solid var(--border); }
+  th, td { padding: 6px 8px; text-align: left; border-bottom: 1px solid var(--border);
+           overflow: hidden; text-overflow: ellipsis; vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 11px; text-transform: uppercase;
+       letter-spacing: .3px; background: var(--card-alt); }
+  tr.groupheader td { background: var(--group-bg); color: var(--fg);
+                      font-weight: 700; font-size: 12px; letter-spacing: .4px;
+                      padding: 5px 10px; border-top: 2px solid var(--border); }
+
+  #drivertbl td:nth-child(1), #drivertbl td:nth-child(2),
+  #drivertbl td:nth-child(7), #drivertbl td:nth-child(8),
+  #drivertbl td:nth-child(9), #drivertbl td:nth-child(10),
+  #drivertbl td:nth-child(13), #drivertbl td:nth-child(14) { white-space: normal; }
+  #drivertbl td:nth-child(10) { word-break: break-word; }
+
+  #drivertbl th:nth-child(1),  #drivertbl td:nth-child(1)  { width: 10%; }  /* Driver + phone */
+  #drivertbl th:nth-child(2),  #drivertbl td:nth-child(2)  { width: 9%; }   /* Call + member phone */
+  #drivertbl th:nth-child(3),  #drivertbl td:nth-child(3)  { width: 6.5%; } /* Type */
+  #drivertbl th:nth-child(4),  #drivertbl td:nth-child(4)  { width: 6%; }   /* Status */
+  #drivertbl th:nth-child(5),  #drivertbl td:nth-child(5)  { width: 6%; }   /* Movement */
+  #drivertbl th:nth-child(6),  #drivertbl td:nth-child(6)  { width: 54px; } /* In status */
+  #drivertbl th:nth-child(7),  #drivertbl td:nth-child(7)  { width: 7.5%; } /* ETA + edit */
+  #drivertbl th:nth-child(8),  #drivertbl td:nth-child(8)  { width: 8.5%; } /* Maps ETA */
+  #drivertbl th:nth-child(9),  #drivertbl td:nth-child(9)  { width: 9%; }   /* Vehicle */
+  #drivertbl th:nth-child(10), #drivertbl td:nth-child(10) { width: 12.5%; }/* Address */
+  #drivertbl th:nth-child(11), #drivertbl td:nth-child(11) { width: 44px; } /* Dist */
+  #drivertbl th:nth-child(12), #drivertbl td:nth-child(12) { width: 46px; } /* GPS age */
+  #drivertbl th:nth-child(13), #drivertbl td:nth-child(13) { width: 9.5%; } /* Flags */
+  #drivertbl th:nth-child(14), #drivertbl td:nth-child(14) { width: 72px; } /* Actions */
+  #drivertbl .phonebtn { font-size: 10.5px; padding: 1px 5px; }
+
+  #clearedwrap th:nth-child(1),  #clearedwrap td:nth-child(1)  { width: 7%; }
+  #clearedwrap th:nth-child(2),  #clearedwrap td:nth-child(2)  { width: 6%; }
+  #clearedwrap th:nth-child(3),  #clearedwrap td:nth-child(3)  { width: 11%; }
+  #clearedwrap th:nth-child(4),  #clearedwrap td:nth-child(4)  { width: 12%; }
+  #clearedwrap th:nth-child(5),  #clearedwrap td:nth-child(5)  { width: 7%; }
+  #clearedwrap th:nth-child(6),  #clearedwrap td:nth-child(6)  { width: 9%; }
+  #clearedwrap th:nth-child(7),  #clearedwrap td:nth-child(7)  { width: 14%; }
+  #clearedwrap th:nth-child(8),  #clearedwrap td:nth-child(8)  { width: 13%; }
+  #clearedwrap th:nth-child(9),  #clearedwrap td:nth-child(9)  { width: 8%; }
+  #clearedwrap th:nth-child(10), #clearedwrap td:nth-child(10) { width: 7%; }
+  #clearedwrap th:nth-child(11), #clearedwrap td:nth-child(11) { width: 6%; }
+  #clearedwrap td:nth-child(4), #clearedwrap td:nth-child(8) { white-space: normal; }
+
+  tr.alarm td { background: var(--alarm-bg); }
+  tr.warn td { background: var(--warn-bg); }
+
+  /* Yellow glow for ETA Risk (Req 10) */
+  @keyframes etaRiskPulse {
+    0%, 100% { box-shadow: inset 0 0 0 1px var(--risk-border), 0 0 10px var(--risk-glow); }
+    50%      { box-shadow: inset 0 0 0 2px var(--risk-border), 0 0 18px var(--risk-glow); }
+  }
+  tr.eta-risk td {
+    background: var(--risk-bg) !important;
+    border-top: 1px solid var(--risk-border);
+    border-bottom: 1px solid var(--risk-border);
+  }
+  tr.eta-risk td:first-child {
+    border-left: 4px solid var(--risk-border);
+    box-shadow: inset 6px 0 12px -6px var(--risk-glow);
+  }
+  tr.eta-risk td:last-child {
+    border-right: 2px solid var(--risk-border);
+  }
+  tr.eta-risk {
+    animation: etaRiskPulse 2.2s ease-in-out infinite;
+  }
+
+  /* Flags & Badges */
+  .flag { display: inline-block; padding: 2px 7px; border-radius: 9px; font-size: 10.5px;
+          font-weight: 700; margin: 1px 3px 2px 0; line-height: 1.3; white-space: nowrap; }
+  .flag.r { background: var(--red); color: #fff; }
   .flag.y { background: var(--amber); color: #1a1a1a; }
-  /* the service-level RED ALERT marker — same red as a flag but outlined and
-     glowing so it reads as a banner over the row, not as one more flag */
+  .flag.risk {
+    background: var(--yellow); color: #1a1a1a;
+    border: 1px solid #a16207;
+    box-shadow: 0 0 8px var(--risk-glow);
+  }
+  .flag.mllate1 {
+    background: #d97706; color: #fff;
+    border: 1px solid rgba(255,255,255,.35);
+  }
+  .flag.mllate2 {
+    background: #9333ea; color: #fff;
+    border: 1px solid rgba(255,255,255,.45);
+    box-shadow: 0 0 6px rgba(147,51,234,.55);
+  }
   .flag.redmark { background: var(--red); color: #fff; border: 1px solid #ffffff88;
-          box-shadow: 0 0 8px #e5484dcc; letter-spacing: .5px; }
-  .st { padding: 1px 8px; border-radius: 9px; font-size: 11px; font-weight: 600; }
-  .st-dispatched { background:#e5484d22; color:#ff7d81; }
-  .st-enroute { background:#228b2222; color:#6cd96c; }
-  .st-onlocation { background:#3a6ea522; color:#7ab3e8; }
-  .st-onrap { background:#6b4fa022; color:#b39ddb; }
-  .st-scheduled { background:#8b909c22; color:#b9bec7; }
-  .st-spotted { background:#f5a62322; color:#ffc35c; }
+                  box-shadow: 0 0 8px #e5484dcc; letter-spacing: .5px; }
+
+  .st { display: inline-block; padding: 2px 8px; border-radius: 9px; font-size: 11px; font-weight: 600; white-space: nowrap; }
+  .st-dispatched { background: var(--st-disp-bg); color: var(--st-disp-fg); }
+  .st-enroute    { background: var(--st-er-bg);   color: var(--st-er-fg); }
+  .st-onlocation { background: var(--st-ol-bg);   color: var(--st-ol-fg); }
+  .st-onrap      { background: var(--st-rap-bg);  color: var(--st-rap-fg); }
+  .st-scheduled  { background: var(--st-sch-bg);  color: var(--st-sch-fg); }
+  .st-spotted    { background: var(--st-spt-bg);  color: var(--st-spt-fg); }
+
   .stale { color: var(--red); font-weight: 700; }
   .ok { color: var(--green); }
-  .mv { padding: 1px 8px; border-radius: 9px; font-size: 11px; font-weight: 700; }
-  .mv-go { background:#228b2222; color:#6cd96c; }
-  .mv-still { background:#e5484d22; color:#ff7d81; }
-  .mv-loc { background:#3a6ea522; color:#7ab3e8; }
-  #conn { font-size: 11px; padding: 2px 8px; border-radius: 9px; }
-  .conn-ok { background:#228b2233; color:#6cd96c; }
-  .conn-bad { background:#e5484d33; color:#ff7d81; }
-  h2 { font-size: 13px; margin: 18px 0 6px; color: var(--muted); }
-  #clearedwrap td { color: #c9cdd6; }
-  tr.canceled td { background:#3a2f14; color:#b9a77c; }
+  .mv { display: inline-block; padding: 2px 7px; border-radius: 9px; font-size: 10.5px; font-weight: 700; white-space: nowrap; }
+  .mv-go    { background: var(--st-er-bg);   color: var(--st-er-fg); }
+  .mv-still { background: var(--st-disp-bg); color: var(--st-disp-fg); }
+  .mv-loc   { background: var(--st-ol-bg);   color: var(--st-ol-fg); }
+
+  #conn { font-size: 11px; padding: 2px 8px; border-radius: 9px; font-weight: 600; }
+  .conn-ok  { background: var(--conn-ok-bg);  color: var(--conn-ok-fg); }
+  .conn-bad { background: var(--conn-bad-bg); color: var(--conn-bad-fg); }
+
+  h2 { font-size: 13px; margin: 18px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+  #clearedwrap td { color: var(--cleared-fg); }
+  tr.canceled td { background: var(--canceled-bg); color: var(--canceled-fg); }
   tr.canceled td b { text-decoration: line-through; }
-  .repbtn { padding: 2px 10px; background: var(--card); color: var(--fg);
-            border: 1px solid var(--border); border-radius: 5px; cursor: pointer;
-            font-size: 11px; }
+
+  /* Buttons & Copiable Phone Chips */
+  .repbtn { padding: 3px 9px; background: var(--card); color: var(--fg);
+            border: 1px solid var(--border); border-radius: 6px; cursor: pointer;
+            font-size: 11px; font-weight: 500; transition: border-color .15s, color .15s; }
   .repbtn:hover { border-color: var(--amber); color: var(--amber); }
   .repbtn.copied { border-color: var(--green); color: var(--green); }
+  .etabtn { padding: 1px 6px; font-size: 10.5px; margin-top: 3px; display: inline-flex;
+            align-items: center; gap: 3px; background: var(--card-alt); color: var(--fg);
+            border: 1px solid var(--border); border-radius: 5px; cursor: pointer; }
+  .etabtn:hover { border-color: var(--blue); color: var(--blue); }
+
+  .phonebtn {
+    display: inline-flex; align-items: center; gap: 3px;
+    margin-top: 2px; margin-right: 3px;
+    padding: 1px 6px; border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--phone-bg); color: var(--fg);
+    font-size: 11px; font-family: inherit; cursor: pointer;
+    max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .phonebtn:hover { border-color: var(--blue); background: var(--phone-hover); color: var(--blue); }
+  .phonebtn.copied { border-color: var(--green); color: var(--green); }
+
+  .terr-tag {
+    display: inline-block; font-size: 10px; color: var(--muted);
+    background: var(--group-bg); border: 1px solid var(--border);
+    border-radius: 4px; padding: 0 5px; margin-top: 2px;
+  }
+  .maps-eta-cell { font-size: 11.5px; line-height: 1.35; }
+  .maps-eta-line { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+  .maps-src-g { color: var(--blue); font-weight: 700; }
+  .maps-src-d { color: var(--green); font-weight: 700; }
+  .maps-at { color: var(--muted); font-size: 10.5px; }
+  .maps-link { text-decoration: none; color: var(--blue); font-size: 11px; margin-left: 2px; }
+  .maps-link:hover { text-decoration: underline; }
+  .manual-tag { font-size: 9.5px; padding: 0 4px; border-radius: 4px;
+                background: var(--st-ol-bg); color: var(--st-ol-fg); font-weight: 600; margin-left: 3px; }
+
+  /* ---- Individualized Call Cards (Phone Share + Non-Full-Size Desktop) ---- */
+  #drivercards, #clearedcards { display: none; }
+  body.cards-mode #drivertblwrap,
+  body.cards-mode #clearedtblwrap { display: none; }
+  body.cards-mode #drivercards,
+  body.cards-mode #clearedcards { display: block; }
+
+  @media (max-width: 1279px) {
+    #drivertblwrap, #clearedtblwrap { display: none; }
+    #drivercards, #clearedcards { display: block; }
+  }
+
+  .cards-group-hdr {
+    font-weight: 700; font-size: 12px; letter-spacing: .4px;
+    padding: 6px 10px; margin: 10px 0 8px;
+    background: var(--group-bg); border-radius: 6px;
+    border-left: 3px solid var(--blue); color: var(--fg);
+  }
+  .cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+    gap: 10px;
+  }
+  @media (max-width: 420px) {
+    body { padding: 10px; }
+    .cards-grid { grid-template-columns: 1fr; }
+  }
+
+  .call-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-left: 4px solid var(--border);
+    border-radius: 10px;
+    padding: 11px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.12);
+    transition: transform .12s ease, box-shadow .18s ease;
+  }
+  .call-card.alarm {
+    background: var(--alarm-bg);
+    border-left-color: var(--red);
+    border-color: var(--red);
+  }
+  .call-card.warn {
+    background: var(--warn-bg);
+    border-left-color: var(--amber);
+  }
+  .call-card.eta-risk {
+    background: var(--risk-bg) !important;
+    border: 2px solid var(--risk-border) !important;
+    border-left-width: 5px !important;
+    animation: etaRiskPulse 2.2s ease-in-out infinite;
+  }
+
+  .card-top {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+  }
+  .card-driver { font-size: 14px; font-weight: 700; line-height: 1.25; }
+  .card-call { font-size: 13px; font-weight: 700; color: var(--blue); white-space: nowrap; }
+  .card-badges { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+  .card-flags { display: flex; flex-wrap: wrap; gap: 3px; }
+  .card-phones { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+  .card-phone-lbl { font-size: 10.5px; color: var(--muted); font-weight: 600; margin-right: 2px; }
+
+  .card-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px 10px;
+    padding: 7px 8px;
+    background: var(--card-alt);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    font-size: 12px;
+  }
+  .card-kv { min-width: 0; }
+  .card-kv.full { grid-column: 1 / -1; }
+  .card-k { font-size: 10px; text-transform: uppercase; letter-spacing: .3px; color: var(--muted); font-weight: 600; }
+  .card-v { margin-top: 2px; word-break: break-word; }
+
+  .card-actions {
+    display: flex; gap: 6px; flex-wrap: wrap; align-items: center;
+    padding-top: 2px;
+  }
+  .card-actions .repbtn, .card-actions .etabtn {
+    margin-top: 0; padding: 5px 10px; font-size: 12px;
+  }
+
+  .cleared-card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .cleared-card.canceled {
+    background: var(--canceled-bg);
+    color: var(--canceled-fg);
+    border-color: var(--amber);
+  }
+  .cleared-card.canceled .card-call { text-decoration: line-through; }
+
+  .mutedchip {
+    display: inline-block; padding: 2px 7px; margin: 2px 4px 2px 0;
+    border-radius: 999px; border: 1px solid var(--border); cursor: pointer;
+    font-size: 11px; background: var(--card-alt);
+  }
+  .mutedchip:hover { border-color: var(--red); color: var(--red); }
 </style>
 </head>
 <body>
-<h1>FSL Dispatch Tracker <span style="color:#8b909c;font-size:11px">v3.1</span> <span id="conn" class="conn-bad">connecting</span>
-  <button id="bellbtn" class="repbtn" style="margin-left:auto" onclick="toggleAlerts()">🔔 Enable alerts</button>
-  <button id="gearbtn" class="repbtn" style="margin-left:6px" onclick="toggleSettings()">⚙ Settings</button>
-  <button id="sharebtn" class="repbtn" style="margin-left:6px" onclick="toggleShare()">🔗 Share</button>
+<h1>
+  <span>FSL Dispatch Tracker <span style="color:var(--muted);font-size:11px">v3.2</span></span>
+  <span id="conn" class="conn-bad">connecting</span>
+  <span class="header-actions">
+    <button id="themebtn" class="repbtn" onclick="toggleTheme()" title="Switch light / dark theme">☀️ Light</button>
+    <button id="bellbtn" class="repbtn" onclick="toggleAlerts()">🔔 Enable alerts</button>
+    <button id="gearbtn" class="repbtn" onclick="toggleSettings()">⚙ Settings</button>
+    <button id="sharebtn" class="repbtn" onclick="toggleShare()">🔗 Share</button>
+  </span>
 </h1>
-<div id="kmibackdrop" style="display:none; position:fixed; inset:0; background:rgba(0,0,0,.55); z-index:40" onclick="hideKmi()"></div>
-<div id="kmimodal" style="display:none; position:fixed; top:50%; left:50%; transform:translate(-50%,-50%); z-index:41; width:min(520px,92vw); max-height:80vh; overflow-y:auto; background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 18px; font-size:13px; box-shadow:0 12px 40px rgba(0,0,0,.5)">
+
+<!-- KMI Modal -->
+<div id="kmibackdrop" class="modal-backdrop" onclick="hideKmi()"></div>
+<div id="kmimodal" class="modal-panel" style="width:min(520px,94vw)">
   <b id="kmititle">KMI / 2nd KMI messages</b>
   <div id="kmibody" style="margin-top:8px"></div>
   <button class="abtn" style="margin-top:10px" onclick="hideKmi()">Close</button>
 </div>
-<div id="settings-backdrop" onclick="toggleSettings()"></div>
-<div id="settings">
-  <h2>Alerts</h2>
+
+<!-- ETA Edit Modal (Req 2) -->
+<div id="etabackdrop" class="modal-backdrop" onclick="closeEtaModal()"></div>
+<div id="etamodal" class="modal-panel" style="width:min(420px,94vw)">
+  <h2 id="etatitle">Edit ETA</h2>
+  <div id="etasub" class="sethint"></div>
+  <div style="margin-top:10px; display:flex; gap:10px; align-items:center; flex-wrap:wrap">
+    <label>Minutes remaining:
+      <input id="etamin" type="number" min="0" max="720" step="1" style="width:82px" placeholder="e.g. 25">
+    </label>
+    <label style="color:var(--muted)">to (optional):
+      <input id="etamax" type="number" min="0" max="720" step="1" style="width:76px" placeholder="max">
+    </label>
+  </div>
+  <div class="eta-presets">
+    <button type="button" class="eta-chip" onclick="setEtaPreset(10)">10m</button>
+    <button type="button" class="eta-chip" onclick="setEtaPreset(15)">15m</button>
+    <button type="button" class="eta-chip" onclick="setEtaPreset(20)">20m</button>
+    <button type="button" class="eta-chip" onclick="setEtaPreset(30)">30m</button>
+    <button type="button" class="eta-chip" onclick="setEtaPreset(45)">45m</button>
+    <button type="button" class="eta-chip" onclick="setEtaPreset(60)">60m</button>
+  </div>
+  <div id="etastatus" class="sethint"></div>
+  <div class="row-btns">
+    <button class="abtn primary" onclick="saveEtaModal()">Save ETA</button>
+    <button class="abtn warn" onclick="clearEtaModal()">Clear ETA</button>
+    <button class="abtn" onclick="closeEtaModal()">Cancel</button>
+  </div>
+</div>
+
+<!-- Settings Modal -->
+<div id="settings-backdrop" class="modal-backdrop" onclick="toggleSettings()"></div>
+<div id="settings" class="modal-panel">
+  <h2>Alerts &amp; Board Settings</h2>
   <div class="sethint">Disabled alerts are removed everywhere: no flag, no banner entry, no toast. Changes apply to every viewer of this dashboard within ~25 s.</div>
   <div id="alist"></div>
   <div class="arow" style="border-top:1px solid var(--border); margin-top:10px; padding-top:10px">
@@ -166,195 +486,664 @@ tr.groupheader td { background: rgba(255,255,255,.06); color: var(--fg);
     <span class="adef">Clicks the X on the console's <b>Automated Reroute Request</b>
     dialog. Dismissing these is the instructed handling for this role.</span>
   </div>
+  <div class="arow">
+    <input type="checkbox" id="groupterr" onchange="setGroupTerr(this.checked)">
+    <span class="aname">Group by territory</span>
+    <span class="adef">Keep unchecked to sort the entire board globally by the 8-tier call priority order.</span>
+  </div>
+  <div id="gmapskeyrow" class="arow">
+    <span class="aname">Google Maps API Key</span>
+    <input type="password" id="gmapskey" placeholder="Optional — OSRM + traffic works automatically" style="flex:1; min-width:190px">
+    <button class="abtn" onclick="saveGmapsKey()">Save</button>
+    <span class="adef" style="flex-basis:100%">Optional: enables live Google Maps Distance Matrix traffic times. When empty, Google Maps ETA uses live OSRM road routing calibrated with Houston time-of-day traffic.</span>
+  </div>
   <button class="abtn" style="margin-top:12px" onclick="toggleRuleForm()">＋ Add new alert</button>
   <div id="ruleform" style="display:none; margin-top:10px; border-top:1px solid var(--border); padding-top:10px"></div>
   <div id="setstatus" class="sethint"></div>
 </div>
-<div id="share-backdrop" onclick="toggleShare()"></div>
-<div id="share">
-  <h2>Share this board</h2>
+
+<!-- Share Modal -->
+<div id="share-backdrop" class="modal-backdrop" onclick="toggleShare()"></div>
+<div id="share" class="modal-panel" style="width:min(520px,94vw)">
+  <h2>Share this board (Phone Mirroring)</h2>
   <div class="sethint">A temporary public link to this dashboard. Anyone with it can VIEW
-  the live board — no install, no login. Every link you create is new, and it closes
-  automatically when the tracker stops.</div>
+  the live board as individualized call cards — no install, no login. The link is automatically
+  copied to your clipboard once ready, and closes when the tracker stops.</div>
   <div id="sharestatus" class="sethint"></div>
   <div id="shareurlwrap" style="display:none">
     <input id="shareurl" readonly onclick="this.select()">
   </div>
-  <div class="row">
-    <button id="sharecreate" class="abtn" onclick="createShare()">Create link</button>
+  <div class="row-btns">
+    <button id="sharecreate" class="abtn primary" onclick="createShare()">Create link</button>
     <button id="sharecopy" class="abtn" onclick="copyShare()">Copy link</button>
     <button id="shareclose" class="abtn warn" onclick="closeShare()">Close share</button>
   </div>
 </div>
+
 <div class="meta" id="meta">loading...</div>
 <div class="alerts" id="alerts"></div>
-<div class="tblwrap">
+
+<!-- Active Drivers: Full-Size Table -->
+<div class="tblwrap" id="drivertblwrap">
 <table id="drivertbl">
 <thead><tr>
   <th>Driver</th><th>Call</th><th>Type</th><th>Status</th><th>Movement</th><th>In status</th>
-  <th>ETA (from feed)</th><th>Vehicle</th><th>Address</th><th>Dist (km)</th><th>GPS age</th><th>Flags</th><th></th>
+  <th>ETA</th><th>Maps ETA</th><th>Vehicle</th><th>Address</th><th>Dist</th><th>GPS</th><th>Flags</th><th></th>
 </tr></thead>
 <tbody id="rows"></tbody>
 </table>
 </div>
+<!-- Active Drivers: Individualized Call Cards -->
+<div id="drivercards"></div>
+
 <h2>Callback</h2>
-<div class="tblwrap">
+<!-- Cleared: Full-Size Table -->
+<div class="tblwrap" id="clearedtblwrap">
 <table id="clearedwrap">
 <thead><tr>
-  <th>Cleared</th><th>Call</th><th>Member</th><th>Member phone</th><th>Benefit level</th>
-  <th>Type</th><th>Vehicle</th><th>Driver</th><th>Member waited</th><th>On scene</th><th></th>
+  <th>Cleared</th><th>Call</th><th>Member</th><th>Member phone</th><th>Benefit</th>
+  <th>Type</th><th>Vehicle</th><th>Driver</th><th>Waited</th><th>On scene</th><th></th>
 </tr></thead>
 <tbody id="cleared"></tbody>
 </table>
-<button id="loadmore" style="margin:8px 0 20px; padding:6px 14px; background:var(--card);
+</div>
+<!-- Cleared: Individualized Call Cards -->
+<div id="clearedcards"></div>
+
+<button id="loadmore" style="margin:10px 0 22px; padding:7px 14px; background:var(--card);
   color:var(--fg); border:1px solid var(--border); border-radius:6px; cursor:pointer;
   font-size:12px;" onclick="loadMore()">Load more</button>
+
 <script>
 const fmtMin = m => m == null ? '–' : (m >= 60 ? Math.floor(m/60)+'h '+Math.round(m%60)+'m' : Math.round(m)+' min');
+const fmtShortMin = m => m == null ? '–' : (m >= 60 ? Math.floor(m/60)+'h'+Math.round(m%60)+'m' : Math.round(m)+'m');
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+
+// ---- Theme Toggle (Req 1) ----
+function applyThemeBtn() {
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const btn = document.getElementById('themebtn');
+  if (btn) btn.textContent = cur === 'light' ? '🌙 Dark' : '☀️ Light';
+}
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
+  const next = cur === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  try { localStorage.setItem('fsl_theme', next); } catch (e) {}
+  applyThemeBtn();
+}
+applyThemeBtn();
+
+// ---- Responsive Cards Mode (Req 3) ----
+// Phone share link (local === false) ALWAYS renders individualized call cards.
+// Main tracker renders table ONLY at full window size; any smaller size switches to cards.
+let isSharedView = !(['127.0.0.1', 'localhost', '::1', ''].includes(window.location.hostname));
+function updateLayoutMode() {
+  const isNarrow = window.innerWidth < 1280;
+  const avail = (window.screen && window.screen.availWidth) ? window.screen.availWidth : 0;
+  const isNotFullWindow = avail > 0
+    ? window.innerWidth < Math.min(avail * 0.88, 1750)
+    : isNarrow;
+  const useCards = isSharedView || isNarrow || isNotFullWindow;
+  document.body.classList.toggle('cards-mode', useCards);
+}
+window.addEventListener('resize', updateLayoutMode);
+updateLayoutMode();
+
+// Detect whether we are viewing through the share tunnel
+fetch('/share').then(r => r.json()).then(j => {
+  if (j && j.local === false) {
+    isSharedView = true;
+    const gkr = document.getElementById('gmapskeyrow');
+    if (gkr) gkr.style.display = 'none';
+  } else if (j && j.local === true) {
+    isSharedView = false;
+  }
+  updateLayoutMode();
+}).catch(() => {});
+
+// ---- Clipboard Helper (Reqs 4, 5, 6) ----
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch (e) {}
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    const ok = document.execCommand('copy');
+    ta.remove();
+    return !!ok;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function copyPhoneBtn(btn, num) {
+  await copyText(num);
+  const old = btn.dataset.orig || btn.textContent;
+  btn.dataset.orig = old;
+  btn.textContent = '✓ Copied';
+  btn.classList.add('copied');
+  clearTimeout(btn._ct);
+  btn._ct = setTimeout(() => {
+    btn.textContent = btn.dataset.orig;
+    btn.classList.remove('copied');
+  }, 1400);
+}
+
+function phoneChipHtml(num, prefix, roleHint) {
+  if (!num) return '';
+  const clean = String(num).trim();
+  if (!clean) return '';
+  const label = (prefix ? prefix + ' ' : '') + clean;
+  const tip = 'Click to copy ' + (roleHint ? roleHint + ' phone: ' : '') + clean;
+  return '<button type="button" class="phonebtn" data-phone="' + esc(clean) +
+    '" title="' + esc(tip) + '">📞 ' + esc(label) + '</button>';
+}
+
+function wirePhoneButtons(root) {
+  root.querySelectorAll('.phonebtn[data-phone]').forEach(btn => {
+    btn.addEventListener('click', function(ev) {
+      ev.stopPropagation();
+      copyPhoneBtn(this, this.getAttribute('data-phone'));
+    });
+  });
+}
+
+// ---- ETA Edit Modal (Req 2) ----
+let editingEtaRow = null;
+function openEtaModal(r) {
+  editingEtaRow = r;
+  const drv = (r.driver || '').split('(')[0].trim();
+  document.getElementById('etatitle').textContent = 'Edit ETA — ' + drv + ' (' + (r.call_id || '') + ')';
+  const curParts = [];
+  if (r.eta) curParts.push('Current ETA: ' + r.eta);
+  if (r.maps_eta_min != null) curParts.push('Maps ETA: ' + Math.round(r.maps_eta_min) + ' min');
+  document.getElementById('etasub').textContent = curParts.join('  |  ') || 'Enter remaining minutes from now.';
+  const rem = (r.eta_low && r.eta_low > Date.now()) ? Math.max(0, Math.round((r.eta_low - Date.now()) / 60000)) : '';
+  const remHi = (r.eta_high && r.eta_low && r.eta_high - r.eta_low >= 60000 && r.eta_high > Date.now())
+    ? Math.max(0, Math.round((r.eta_high - Date.now()) / 60000)) : '';
+  document.getElementById('etamin').value = rem !== '' ? rem : (r.maps_eta_min != null ? Math.round(r.maps_eta_min) : '');
+  document.getElementById('etamax').value = remHi;
+  document.getElementById('etastatus').textContent = '';
+  document.getElementById('etamodal').classList.add('open');
+  document.getElementById('etabackdrop').classList.add('open');
+  setTimeout(() => {
+    const inp = document.getElementById('etamin');
+    if (inp) { inp.focus(); inp.select(); }
+  }, 30);
+}
+function setEtaPreset(mins) {
+  document.getElementById('etamin').value = mins;
+  document.getElementById('etamax').value = '';
+}
+function closeEtaModal() {
+  document.getElementById('etamodal').classList.remove('open');
+  document.getElementById('etabackdrop').classList.remove('open');
+  editingEtaRow = null;
+}
+async function saveEtaModal() {
+  if (!editingEtaRow) return;
+  const st = document.getElementById('etastatus');
+  const lo = document.getElementById('etamin').value.trim();
+  const hi = document.getElementById('etamax').value.trim();
+  if (lo === '') { st.textContent = 'Enter minutes remaining first.'; return; }
+  st.textContent = 'saving...';
+  try {
+    const resp = await fetch('/eta', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ sa_id: editingEtaRow.sa_id, minutes: parseFloat(lo),
+                             min_hi: hi === '' ? null : parseFloat(hi) })
+    });
+    const j = await resp.json();
+    if (!j.ok) { st.textContent = 'Error: ' + (j.err || 'failed'); return; }
+    closeEtaModal();
+    poll();
+  } catch (e) {
+    st.textContent = 'Failed: ' + e;
+  }
+}
+async function clearEtaModal() {
+  if (!editingEtaRow) return;
+  const st = document.getElementById('etastatus');
+  st.textContent = 'clearing...';
+  try {
+    const resp = await fetch('/eta', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ sa_id: editingEtaRow.sa_id, clear: true })
+    });
+    const j = await resp.json();
+    if (!j.ok) { st.textContent = 'Error: ' + (j.err || 'failed'); return; }
+    closeEtaModal();
+    poll();
+  } catch (e) {
+    st.textContent = 'Failed: ' + e;
+  }
+}
+document.getElementById('etamin').addEventListener('keydown', e => { if (e.key === 'Enter') saveEtaModal(); });
+document.getElementById('etamax').addEventListener('keydown', e => { if (e.key === 'Enter') saveEtaModal(); });
+
+// ---- Formatting Helpers for Rows & Cards ----
+function statusClass(status) {
+  const st = (status || '').toLowerCase().replace(/\s+/g, '');
+  return st.startsWith('dispatched') ? 'st-dispatched'
+       : st.startsWith('enroute') ? 'st-enroute'
+       : st.startsWith('onlocation') || st.startsWith('tow') || st.startsWith('intow') ? 'st-onlocation'
+       : st.startsWith('onrap') ? 'st-onrap'
+       : st.startsWith('spotted') ? 'st-spotted' : 'st-scheduled';
+}
+
+function movementHtml(mv) {
+  if (mv === 'MOVING') return '<span class="mv mv-go">MOVING</span>';
+  if (mv === 'STANDSTILL') return '<span class="mv mv-still">STANDSTILL</span>';
+  if (mv === 'AT LOC') return '<span class="mv mv-loc">AT LOC</span>';
+  if (mv === 'AT DROP OFF') return '<span class="mv mv-loc">AT DROP OFF</span>';
+  return '–';
+}
+
+function flagsHtml(r) {
+  let out = '';
+  if (r.red_alert === true) {
+    out += '<span class="flag redmark" title="RED ALERT SERVICE — console colour ' +
+      esc(r.gantt_color || 'red') + '">RED ALERT</span>';
+  }
+  const alerts = r.alerts || [];
+  out += alerts.map(t =>
+    '<span class="flag ' + (t === 'MEMBER_WAITING' ? 'y' : 'r') + '">' +
+    (t === 'DISPATCH_OVERDUE' ? 'DISPATCH>10m'
+      : t === 'STANDING_STILL' ? 'STILL>10m'
+      : t === 'FAR_AWAY' ? 'FAR>5km'
+      : t === 'ETA_EXPIRED' ? 'ETA LATE'
+      : t === 'MEMBER_WAITING' ? 'WAIT>60m'
+      : esc(t)) + '</span>'
+  ).join('');
+  if (r.calc_eta_passed && !r.given_eta_passed && !alerts.includes('ETA_EXPIRED')) {
+    const ov = r.eta_overdue_min != null ? ' +' + Math.round(r.eta_overdue_min) + 'm' : '';
+    out += '<span class="flag r" title="Exceeded calculated Maps ETA from start of En Route">MAPS ETA LATE' + ov + '</span>';
+  }
+  if (r.eta_risk) {
+    const diff = r.eta_risk_diff_min != null ? ' +' + Math.round(r.eta_risk_diff_min) + 'm' : '';
+    out += '<span class="flag risk" title="Maps ETA exceeds given ETA by ' +
+      esc(r.eta_risk_diff_min) + ' min — notify member!">ETA RISK' + diff + '</span>';
+  }
+  if (r.arrival_late_min != null) {
+    out += '<span class="flag mllate2" title="Arrived ' + esc(r.arrival_late_min) +
+      ' min later than En Route start Maps ETA">ARRIVED +' + Math.round(r.arrival_late_min) + 'm</span>';
+  }
+  if (r.ml_late_count && r.ml_late_count > 0) {
+    const cls = r.ml_late_count >= 2 ? 'mllate2' : 'mllate1';
+    const probPct = r.ml_late_prob != null ? Math.round(r.ml_late_prob * 100) + '% late risk' : '';
+    const avgTxt = r.ml_avg_delay_min != null ? ('avg ' + (r.ml_avg_delay_min >= 0 ? '+' : '') + r.ml_avg_delay_min + 'm') : '';
+    const lastTxt = r.ml_last_late_call ? (' | Last late: #' + r.ml_last_late_call + ' (+' + r.ml_last_late_min + 'm)') : '';
+    const tip = 'ML History: Arrived >10m late ' + r.ml_late_count + '/' + (r.ml_trips || r.ml_late_count) +
+      ' times (' + [avgTxt, probPct].filter(Boolean).join(', ') + ')' + lastTxt;
+    const label = r.ml_late_count === 1 ? 'LATE ×1' : ('LATE ×' + r.ml_late_count);
+    out += '<span class="flag ' + cls + '" title="' + esc(tip) + '">' + label + '</span>';
+  }
+  return out;
+}
+
+function mapsDirectionsUrl(r) {
+  if (r.driver_lat == null || r.driver_lng == null || r.svc_lat == null || r.svc_lng == null) return null;
+  return 'https://www.google.com/maps/dir/?api=1&origin=' +
+    encodeURIComponent(r.driver_lat + ',' + r.driver_lng) +
+    '&destination=' + encodeURIComponent(r.svc_lat + ',' + r.svc_lng) +
+    '&travelmode=driving';
+}
+
+function mapsEtaHtml(r) {
+  if (r.google_eta_min == null && r.dispatch_eta_min == null) return '–';
+  const gVal = r.google_eta_min != null ? fmtShortMin(r.google_eta_min) : '–';
+  const dVal = r.dispatch_eta_min != null ? fmtShortMin(r.dispatch_eta_min) : '–';
+  const url = mapsDirectionsUrl(r);
+  const tips = [];
+  if (r.google_eta_min != null) tips.push('Google Maps: ' + r.google_eta_min + 'm (' + (r.google_eta_source || 'est') + ')');
+  if (r.dispatch_eta_min != null) tips.push('Dispatch Maps: ' + r.dispatch_eta_min + 'm (' + (r.dispatch_eta_source || 'est') + ')');
+  if (r.enroute_start_eta_min != null) tips.push('Start En Route ETA: ' + r.enroute_start_eta_min + 'm');
+  if (r.ml_eta_min != null && r.ml_trips > 0) tips.push('ML Driver Est: ' + r.ml_eta_min + 'm');
+  const mlBadge = (r.ml_eta_min != null && r.ml_trips >= 2 && Math.abs(r.ml_eta_min - (r.maps_eta_min || 0)) >= 3)
+    ? '<div class="maps-at">ML: ~' + fmtShortMin(r.ml_eta_min) + '</div>' : '';
+  return '<div class="maps-eta-cell" title="' + esc(tips.join(' | ')) + '">' +
+    '<div class="maps-eta-line">' +
+      '<span class="maps-src-g">G:' + esc(gVal) + '</span>' +
+      '<span style="color:var(--muted)">·</span>' +
+      '<span class="maps-src-d">D:' + esc(dVal) + '</span>' +
+      (url ? '<a class="maps-link" href="' + esc(url) + '" target="_blank" rel="noopener" title="Open Google Maps route">🗺</a>' : '') +
+    '</div>' +
+    (r.maps_eta_at ? '<div class="maps-at">~' + esc(r.maps_eta_at) + '</div>' : '') +
+    mlBadge +
+  '</div>';
+}
+
+function rowSeverityClass(r) {
+  if (r.eta_risk) return 'eta-risk';
+  const urgent = (r.alerts || []).some(t => t !== 'MEMBER_WAITING');
+  const warn = (r.alerts || []).includes('MEMBER_WAITING');
+  if (urgent) return 'alarm';
+  if (warn) return 'warn';
+  return '';
+}
+
+function reportPayload(r) {
+  return {
+    d: (r.driver || '').split('(')[0].trim(),
+    c: r.call_id || '',
+    s: r.status || '',
+    m: Math.round(r.status_min || 0),
+    e: r.eta || '',
+    lo: r.eta_low,
+    hi: r.eta_high,
+    mv: r.moving || '',
+    mm: r.moving_min,
+    km: r.dist_km,
+    cs: r.chain_second || false,
+    ra: r.red_alert === true,
+  };
+}
+
+// ---- Render Everything (Table + Cards) ----
 function render(s) {
   const conn = document.getElementById('conn');
   const age = s.last_data_age_s;
   const ok = age != null && age < 90;
-  conn.textContent = ok ? 'live' : 'no data ' + (age==null?'–':Math.round(age)+'s');
+  conn.textContent = ok ? 'live' : 'no data ' + (age == null ? '–' : Math.round(age) + 's');
   conn.className = ok ? 'conn-ok' : 'conn-bad';
   document.getElementById('meta').textContent =
-    'Central ' + s.generated_central + ' | ' + s.rows.length + ' active drivers | updated ' +
+    'Central ' + s.generated_central + ' | ' + (s.rows || []).length + ' active drivers | updated ' +
     new Date(s.generated_at).toLocaleTimeString() +
-    (s.account_key ? ' | acct ' + String(s.account_key).slice(0,8) : '');
+    (s.account_key ? ' | acct ' + String(s.account_key).slice(0, 8) : '');
   lastRows = s.rows || [];
+
   const al = document.getElementById('alerts');
   al.innerHTML = '';
-  (s.alerts||[]).forEach(a => {
+  (s.alerts || []).forEach(a => {
     const d = document.createElement('div');
-    d.className = 'alert ' + (a.level==='urgent'?'urgent':'minor');
-    d.innerHTML = '<b>' + (a.type==='CUSTOM' ? (a.custom_name||'CUSTOM') : a.type) + '</b> — ' + a.driver + ' <span class="d">' + a.detail + '</span>';
+    d.className = 'alert ' + (a.level === 'urgent' ? 'urgent' : 'minor');
+    d.innerHTML = '<b>' + esc(a.type === 'CUSTOM' ? (a.custom_name || 'CUSTOM') : a.type) +
+      '</b> — ' + esc(a.driver) + ' <span class="d">' + esc(a.detail) + '</span>';
     al.appendChild(d);
   });
+
   const tb = document.getElementById('rows');
+  const cardsBox = document.getElementById('drivercards');
   tb.innerHTML = '';
-  // bucket rows by territory (first-appearance order), one header per group
-  const groups = [];
-  const byGroup = {};
-  (s.rows||[]).forEach(r => {
-    const g = (r.group||'').trim() || '\u0000nogroup';
-    if (!(g in byGroup)) { byGroup[g] = []; groups.push(g); }
-    byGroup[g].push(r);
-  });
-  groups.forEach(g => {
-    if (g !== '\u0000nogroup') {
-      const gh = document.createElement('tr');
-      gh.className = 'groupheader';
-      gh.innerHTML = '<td colspan="13">' + esc(g) + '</td>';
-      tb.appendChild(gh);
-    }
-    byGroup[g].forEach(r => {
-      emitRow(r, tb);
+  cardsBox.innerHTML = '';
+
+  const rowsList = s.rows || [];
+  const distinctGroups = new Set(rowsList.map(r => (r.group || '').trim()).filter(Boolean));
+  const showTerrTag = distinctGroups.size > 1 && !groupByTerritory;
+
+  if (groupByTerritory) {
+    const groups = [];
+    const byGroup = {};
+    rowsList.forEach(r => {
+      const g = (r.group || '').trim() || '\u0000nogroup';
+      if (!(g in byGroup)) { byGroup[g] = []; groups.push(g); }
+      byGroup[g].push(r);
     });
-  });
-notifyLoop(s);
+    groups.forEach(g => {
+      if (g !== '\u0000nogroup') {
+        const gh = document.createElement('tr');
+        gh.className = 'groupheader';
+        gh.innerHTML = '<td colspan="14">' + esc(g) + '</td>';
+        tb.appendChild(gh);
+        const ch = document.createElement('div');
+        ch.className = 'cards-group-hdr';
+        ch.textContent = g;
+        cardsBox.appendChild(ch);
+      }
+      const grid = document.createElement('div');
+      grid.className = 'cards-grid';
+      byGroup[g].forEach(r => {
+        emitRow(r, tb, false);
+        emitCard(r, grid, false);
+      });
+      cardsBox.appendChild(grid);
+    });
+  } else {
+    const grid = document.createElement('div');
+    grid.className = 'cards-grid';
+    rowsList.forEach(r => {
+      emitRow(r, tb, showTerrTag);
+      emitCard(r, grid, showTerrTag);
+    });
+    cardsBox.appendChild(grid);
+  }
+
+  notifyLoop(s);
+
+  // Callback / Cleared section (table + cards)
   const cl = document.getElementById('cleared');
+  const clCards = document.getElementById('clearedcards');
   cl.innerHTML = '';
-  const shown = (s.cleared||[]).slice(0, window.clearedLimit || 20);
+  clCards.innerHTML = '';
+  const clGrid = document.createElement('div');
+  clGrid.className = 'cards-grid';
+  const shown = (s.cleared || []).slice(0, window.clearedLimit || 20);
   shown.forEach(c => {
-    const driver = (c.driver||'–').split('(')[0].trim();
+    const driver = (c.driver || '–').split('(')[0].trim();
+    const dPhonesHtml = (c.driver_phones || []).map(p => phoneChipHtml(p, '')).join('');
+    const mPhoneHtml = c.phone ? phoneChipHtml(c.phone, '') : '–';
+
     const tr = document.createElement('tr');
     if (c.canceled) tr.className = 'canceled';
     tr.innerHTML =
-      '<td>' + (c.cleared_at||'') + '</td>' +
-      '<td><b>' + (c.call_id||'') + '</b></td>' +
-      '<td>' + (c.member_name||'–') + '</td>' +
-      '<td>' + (c.phone||'–') + '</td>' +
-      '<td>' + (c.benefit||'–') + '</td>' +
-      '<td>' + (c.work_type||'–') + '</td>' +
-      '<td>' + (c.vehicle||'–') + '</td>' +
-      '<td>' + driver + '</td>' +
-      '<td>' + (c.wait_min==null ? '–' : fmtMin(c.wait_min)) + '</td>' +
-      '<td>' + (c.onscene_min==null ? '–' : fmtMin(c.onscene_min)) + '</td>' +
+      '<td>' + esc(c.cleared_at || '') + '</td>' +
+      '<td><b>' + esc(c.call_id || '') + '</b></td>' +
+      '<td>' + esc(c.member_name || '–') + '</td>' +
+      '<td>' + mPhoneHtml + '</td>' +
+      '<td>' + esc(c.benefit || '–') + '</td>' +
+      '<td>' + esc(c.work_type || '–') + '</td>' +
+      '<td>' + esc(c.vehicle || '–') + '</td>' +
+      '<td><div>' + esc(driver) + '</div>' + (dPhonesHtml ? '<div>' + dPhonesHtml + '</div>' : '') + '</td>' +
+      '<td>' + (c.wait_min == null ? '–' : fmtMin(c.wait_min)) + '</td>' +
+      '<td>' + (c.onscene_min == null ? '–' : fmtMin(c.onscene_min)) + '</td>' +
       '<td>' + (c.canceled ? '<span class="flag r">CANCELED</span>' : '') + '</td>';
+    wirePhoneButtons(tr);
     cl.appendChild(tr);
+
+    // Individualized cleared card for phone / narrow views
+    const card = document.createElement('div');
+    card.className = 'cleared-card' + (c.canceled ? ' canceled' : '');
+    card.innerHTML =
+      '<div class="card-top">' +
+        '<div><span class="card-driver">' + esc(c.member_name || 'Member') + '</span>' +
+        (c.benefit ? ' <span class="terr-tag">' + esc(c.benefit) + '</span>' : '') + '</div>' +
+        '<div class="card-call">#' + esc(c.call_id || '') + '</div>' +
+      '</div>' +
+      '<div class="card-badges">' +
+        '<span class="terr-tag">Cleared ' + esc(c.cleared_at || '–') + '</span>' +
+        '<span class="terr-tag">Wait ' + (c.wait_min == null ? '–' : fmtMin(c.wait_min)) + '</span>' +
+        '<span class="terr-tag">On scene ' + (c.onscene_min == null ? '–' : fmtMin(c.onscene_min)) + '</span>' +
+        (c.canceled ? '<span class="flag r">CANCELED</span>' : '') +
+      '</div>' +
+      '<div class="card-phones">' +
+        (c.phone ? '<span class="card-phone-lbl">Mbr:</span>' + phoneChipHtml(c.phone, '') : '') +
+        (dPhonesHtml ? '<span class="card-phone-lbl" style="margin-left:4px">Drv:</span>' + dPhonesHtml : '') +
+      '</div>' +
+      '<div class="sethint" style="margin:0">' +
+        esc(driver) + ' · ' + esc(c.work_type || '–') +
+        (c.vehicle ? ' · ' + esc(c.vehicle) : '') +
+      '</div>';
+    wirePhoneButtons(card);
+    clGrid.appendChild(card);
   });
+  clCards.appendChild(clGrid);
+
   document.getElementById('loadmore').style.display =
-    (s.cleared||[]).length > shown.length ? '' : 'none';
+    (s.cleared || []).length > shown.length ? '' : 'none';
 }
 
-function emitRow(r, tb) {
-const tr = document.createElement('tr');
-    const urgent = (r.alerts||[]).some(t => t!=='MEMBER_WAITING');
-    const warn = (r.alerts||[]).includes('MEMBER_WAITING');
-    if (urgent) tr.className = 'alarm'; else if (warn) tr.className = 'warn';
-    const st = (r.status||'').toLowerCase().replace(' ','');
-    const stCls = st.startsWith('dispatched')?'st-dispatched':st.startsWith('enroute')?'st-enroute':
-                  st.startsWith('onlocation')||st.startsWith('tow')||st.startsWith('intow')?'st-onlocation':
-                  st.startsWith('onrap')?'st-onrap':
-                  st.startsWith('spotted')?'st-spotted':'st-scheduled';
-    const redAlert = r.red_alert === true;   // console paints this bar red/orange
-    const flags = (redAlert
-        ? '<span class="flag redmark" title="RED ALERT SERVICE — console colour ' +
-          esc(r.gantt_color || 'red') + '">RED ALERT</span>' : '') +
-      (r.alerts||[]).map(t =>
-      '<span class="flag ' + (t==='MEMBER_WAITING' ? 'y' : 'r') + '">' +
-      (t==='DISPATCH_OVERDUE'?'DISPATCH>10m':t==='STANDING_STILL'?'STILL>10m':
-       t==='FAR_AWAY'?'FAR>5km':t==='ETA_EXPIRED'?'ETA LATE':'WAIT>60m') + '</span>').join('');
-    const gpsAge = r.gps_age_min == null ? '–' :
-      (r.gps_age_min > 10 ? '<span class="stale">' + r.gps_age_min + 'm</span>' :
-       '<span class="ok">' + r.gps_age_min + 'm</span>');
-    tr.innerHTML =
-      '<td title="' + (r.driver_phones||[]).join('   ') + '">' + (r.driver||'').split('(')[0] + '</td>' +
-      '<td><b>' + (r.call_id||'') + '</b>' + (r.chain_second ? ' <span class="mv mv-still" title="Second leg of a tow pair — its Dispatched status is stale bookkeeping">2nd</span>' : '') + '</td>' +
-      '<td>' + (r.work_type||'') + '</td>' +
-      '<td><span class="st ' + stCls + '">' + (r.status||'') + '</span></td>' +
-      '<td>' + (r.moving === 'MOVING' ? '<span class="mv mv-go">MOVING</span>'
-              : r.moving === 'STANDSTILL' ? '<span class="mv mv-still">STANDSTILL</span>'
-              : r.moving === 'AT LOC' ? '<span class="mv mv-loc">AT LOC</span>'
-              : r.moving === 'AT DROP OFF' ? '<span class="mv mv-loc">AT DROP OFF</span>'
-              : '–') + '</td>' +
-      '<td>' + fmtMin(r.status_min) + '</td>' +
-      '<td>' + (r.eta ? r.eta + (r.eta_stale ? ' <span class="stale">*</span>' : '') : '–') + '</td>' +
-      '<td>' + (r.vehicle||'') + '</td>' +
-      '<td title="' + (r.dropoff ? (r.address||'') + ' → ' + r.dropoff : (r.address||'')) + '">' +
-        (r.address||'') +
-        (r.dropoff ? '<br><span style="color:#8b909c">↓ ' + r.dropoff + '</span>' : '') + '</td>' +
-      '<td>' + (r.dist_km==null?'–':r.dist_km) + '</td>' +
-      '<td>' + gpsAge + '</td>' +
-      '<td>' + flags + '</td>' +
-      '<td><button class="repbtn">Report</button>' +
-      '<button class="repbtn kmibtn"' + (kmiShow ? '' : ' style="display:none"') +
-      ' title="KMI / 2nd KMI messages from the Work Order feed">KMI</button></td>';
-    const rbtn = tr.querySelector('.repbtn');
-    rbtn.rowData = {d:(r.driver||'').split('(')[0].trim(), c:r.call_id||'',
-                    s:r.status||'', m:Math.round(r.status_min||0),
-                    e:r.eta||'', lo:r.eta_low, hi:r.eta_high,
-                    mv:r.moving||'', mm:r.moving_min, km:r.dist_km,
-                    cs:r.chain_second||false,
-                    ra:r.red_alert === true};
-    rbtn.addEventListener('click', function() { copyReport(this, this.rowData); });
-    const kbtn = tr.querySelector('.kmibtn');
-    kbtn.rowData = {sa: r.sa_id || '', d: (r.driver||'').split('(')[0].trim(), c: r.call_id||''};
-    kbtn.addEventListener('click', function() { showKmi(this, this.rowData); });
-    tb.appendChild(tr);
+function emitRow(r, tb, showTerrTag) {
+  const tr = document.createElement('tr');
+  const sev = rowSeverityClass(r);
+  if (sev) tr.className = sev;
+
+  const drvName = (r.driver || '').split('(')[0].trim();
+  const dPhones = (r.driver_phones || []).map(p => phoneChipHtml(p, '', 'driver')).join('');
+  const mPhone = r.member_phone ? phoneChipHtml(r.member_phone, '', 'member') : '';
+  const gpsAge = r.gps_age_min == null ? '–' :
+    (r.gps_age_min > 10 ? '<span class="stale">' + r.gps_age_min + 'm</span>' :
+     '<span class="ok">' + r.gps_age_min + 'm</span>');
+  const etaDisp = r.eta
+    ? (esc(r.eta) + (r.eta_stale ? ' <span class="stale">*</span>' : '') +
+       (r.eta_source === 'manual' ? '<span class="manual-tag">edit</span>' : ''))
+    : '–';
+
+  tr.innerHTML =
+    '<td title="' + esc((r.driver_phones || []).join('   ')) + '">' +
+      '<div><b>' + esc(drvName) + '</b></div>' +
+      (dPhones ? '<div>' + dPhones + '</div>' : '') +
+      (showTerrTag && r.group ? '<div class="terr-tag">' + esc(r.group) + '</div>' : '') +
+    '</td>' +
+    '<td>' +
+      '<div><b>' + esc(r.call_id || '') + '</b>' +
+      (r.chain_second ? ' <span class="mv mv-still" title="Second leg of a tow pair — its Dispatched status is stale bookkeeping">2nd</span>' : '') + '</div>' +
+      (mPhone ? '<div>' + mPhone + '</div>' : '') +
+    '</td>' +
+    '<td>' + esc(r.work_type || '') + '</td>' +
+    '<td><span class="st ' + statusClass(r.status) + '">' + esc(r.status || '') + '</span></td>' +
+    '<td>' + movementHtml(r.moving) + '</td>' +
+    '<td>' + fmtMin(r.status_min) + '</td>' +
+    '<td><div>' + etaDisp + '</div>' +
+      '<button type="button" class="etabtn" title="Set / edit remaining ETA minutes">✎ ETA</button>' +
+    '</td>' +
+    '<td>' + mapsEtaHtml(r) + '</td>' +
+    '<td>' + esc(r.vehicle || '') + '</td>' +
+    '<td title="' + esc(r.dropoff ? (r.address || '') + ' → ' + r.dropoff : (r.address || '')) + '">' +
+      esc(r.address || '') +
+      (r.dropoff ? '<br><span style="color:var(--muted)">↓ ' + esc(r.dropoff) + '</span>' : '') +
+    '</td>' +
+    '<td>' + (r.dist_km == null ? '–' : esc(r.dist_km)) + '</td>' +
+    '<td>' + gpsAge + '</td>' +
+    '<td>' + flagsHtml(r) + '</td>' +
+    '<td><button class="repbtn">Report</button>' +
+      '<button class="repbtn kmibtn" style="margin-top:4px;' + (kmiShow ? '' : 'display:none') +
+      '" title="KMI / 2nd KMI messages from the Work Order feed">KMI</button></td>';
+
+  wirePhoneButtons(tr);
+  const ebtn = tr.querySelector('.etabtn');
+  ebtn.addEventListener('click', () => openEtaModal(r));
+  const rbtn = tr.querySelector('.repbtn');
+  rbtn.rowData = reportPayload(r);
+  rbtn.addEventListener('click', function() { copyReport(this, this.rowData); });
+  const kbtn = tr.querySelector('.kmibtn');
+  kbtn.rowData = {sa: r.sa_id || '', d: drvName, c: r.call_id || ''};
+  kbtn.addEventListener('click', function() { showKmi(this, this.rowData); });
+  tb.appendChild(tr);
+}
+
+function emitCard(r, grid, showTerrTag) {
+  const card = document.createElement('div');
+  const sev = rowSeverityClass(r);
+  card.className = 'call-card' + (sev ? ' ' + sev : '');
+
+  const drvName = (r.driver || '').split('(')[0].trim();
+  const dPhones = (r.driver_phones || []).map(p => phoneChipHtml(p, '')).join('');
+  const mPhone = r.member_phone ? phoneChipHtml(r.member_phone, '') : '';
+  const gpsAge = r.gps_age_min == null ? '–' :
+    (r.gps_age_min > 10 ? '<span class="stale">' + r.gps_age_min + 'm</span>' :
+     '<span class="ok">' + r.gps_age_min + 'm</span>');
+  const etaDisp = r.eta
+    ? (esc(r.eta) + (r.eta_stale ? ' <span class="stale">*</span>' : '') +
+       (r.eta_source === 'manual' ? '<span class="manual-tag">edit</span>' : ''))
+    : '–';
+  const flags = flagsHtml(r);
+  const routeUrl = mapsDirectionsUrl(r);
+
+  card.innerHTML =
+    '<div class="card-top">' +
+      '<div>' +
+        '<div class="card-driver">' + esc(drvName) + '</div>' +
+        (showTerrTag && r.group ? '<span class="terr-tag">' + esc(r.group) + '</span>' : '') +
+      '</div>' +
+      '<div class="card-call">#' + esc(r.call_id || '') +
+        (r.chain_second ? ' <span class="mv mv-still">2nd</span>' : '') +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card-badges">' +
+      '<span class="st ' + statusClass(r.status) + '">' + esc(r.status || '') + '</span>' +
+      '<span class="terr-tag">' + fmtMin(r.status_min) + '</span>' +
+      movementHtml(r.moving) +
+      (r.work_type ? '<span class="terr-tag">' + esc(r.work_type) + '</span>' : '') +
+    '</div>' +
+
+    (flags ? '<div class="card-flags">' + flags + '</div>' : '') +
+
+    ((dPhones || mPhone) ? (
+      '<div class="card-phones">' +
+        (dPhones ? '<span class="card-phone-lbl">Driver:</span>' + dPhones : '') +
+        (mPhone ? '<span class="card-phone-lbl" style="margin-left:4px">Member:</span>' + mPhone : '') +
+      '</div>'
+    ) : '') +
+
+    '<div class="card-grid">' +
+      '<div class="card-kv">' +
+        '<div class="card-k">ETA</div>' +
+        '<div class="card-v">' + etaDisp + '</div>' +
+      '</div>' +
+      '<div class="card-kv">' +
+        '<div class="card-k">Maps ETA</div>' +
+        '<div class="card-v">' + mapsEtaHtml(r) + '</div>' +
+      '</div>' +
+      '<div class="card-kv">' +
+        '<div class="card-k">Dist / GPS</div>' +
+        '<div class="card-v">' + (r.dist_km == null ? '–' : esc(r.dist_km) + ' km') + ' · ' + gpsAge + '</div>' +
+      '</div>' +
+      '<div class="card-kv">' +
+        '<div class="card-k">Vehicle</div>' +
+        '<div class="card-v">' + esc(r.vehicle || '–') + '</div>' +
+      '</div>' +
+      '<div class="card-kv full">' +
+        '<div class="card-k">Address</div>' +
+        '<div class="card-v">' + esc(r.address || '–') +
+          (r.dropoff ? '<br><span style="color:var(--muted)">↓ ' + esc(r.dropoff) + '</span>' : '') +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+
+    '<div class="card-actions">' +
+      '<button type="button" class="repbtn">📋 Report</button>' +
+      '<button type="button" class="etabtn">✎ Edit ETA</button>' +
+      '<button type="button" class="repbtn kmibtn"' + (kmiShow ? '' : ' style="display:none"') + '>KMI</button>' +
+      (routeUrl ? '<a class="repbtn" style="text-decoration:none" href="' + esc(routeUrl) + '" target="_blank" rel="noopener">🗺 Route</a>' : '') +
+    '</div>';
+
+  wirePhoneButtons(card);
+  card.querySelector('.etabtn').addEventListener('click', () => openEtaModal(r));
+  const rbtn = card.querySelector('.repbtn');
+  rbtn.rowData = reportPayload(r);
+  rbtn.addEventListener('click', function() { copyReport(this, this.rowData); });
+  const kbtn = card.querySelector('.kmibtn');
+  kbtn.rowData = {sa: r.sa_id || '', d: drvName, c: r.call_id || ''};
+  kbtn.addEventListener('click', function() { showKmi(this, this.rowData); });
+  grid.appendChild(card);
 }
 
 window.clearedLimit = 20;
 function loadMore() { window.clearedLimit += 20; poll(); }
+
 // ---- report ----
-// "Paul 517450 Dispatched for 10 mins no ETA not answering and not moving on map"
-// A service the CONSOLE paints red/orange (GanttColor__c, high-risk) puts
-// 'RED ALERT SERVICE' right after the call ID — it is a console-colour fact,
-// NOT one of the tracker's own alerts; a 'moving but didn't change status'
-// service gets that clause on its own line ("He is moving …"), and an ETA that
-// passed less than 3 min ago reads "ETA just exceeded".
 const JUST_LATE_MS = 3 * 60000;
 function buildReport(r) {
-  // a service the CONSOLE paints red/orange says so right after the call ID
   const red = r.ra === true ? ' RED ALERT SERVICE' : '';
   const head = r.d + ' ' + r.c + red;
   const parts = [r.s + ' for ' + r.m + ' mins'];
-  // ETA: from the raw epoch window (lo/hi). Minutes until the window STARTS;
-  // once inside the window: 'arriving now'; past the window: LATE format.
   const lateMin = (r.lo && r.hi) ? Math.round((Date.now() - r.hi) / 60000) : null;
   const late = lateMin != null && lateMin > 0;
   if (late) {
-    // late ETA: drop the ETA + not answering parts, multi-line format below
   } else if (r.lo && r.hi && !r.cs) {
     const mins = Math.round((r.lo - Date.now()) / 60000);
     if (mins > 0) parts.push('ETA ' + mins + ' mins');
@@ -363,13 +1152,7 @@ function buildReport(r) {
   } else parts.push('no ETA');
   if (!late) {
     const tail = [];
-    // always include — delete manually on the rare exceptions
     tail.push('not answering');
-    // not moving: only meaningful for En Route ('not moving for 10 mins').
-    // Dispatched standstill is just the lingering pre-response state —
-    // 'not moving on map' says it.
-    // moving-while-status-stale goes on its OWN line (capital H), never glued
-    // onto the 'not answering' line with ' and '.
     let moveLine = null;
     if (r.mv === 'STANDSTILL' && r.s === 'En Route') {
       const still = (r.mm != null && r.mm >= 3) ? r.mm : r.m;
@@ -385,13 +1168,6 @@ function buildReport(r) {
     parts.push(tail.join(' and '));
     return head + ' ' + parts.join(' ') + (moveLine ? '\n' + moveLine : '');
   }
-  // ---- late-ETA format ----
-  // "Bryce 596104 ER for 33 mins
-  //  He exceeded ETA 10 mins ago and not close to srv
-  //  Mbr needs an update on ETA"
-  // 'not close to srv' only when genuinely far: > ~5 min out (~3.3 km at
-  // avg tow speed). Close = about to arrive, no point telling dispatch.
-  // Exceeded within the last 3 min = still fresh, say 'ETA just exceeded'.
   const justLate = r.hi && (Date.now() - r.hi) <= JUST_LATE_MS;
   let lateLine = justLate ? 'ETA just exceeded'
                           : 'He exceeded ETA ' + lateMin + ' mins ago';
@@ -401,24 +1177,17 @@ function buildReport(r) {
 }
 async function copyReport(btn, r) {
   const text = buildReport(r);
-  try {
-    await navigator.clipboard.writeText(text);
-  } catch(e) {
-    const ta = document.createElement('textarea');
-    ta.value = text; document.body.appendChild(ta); ta.select();
-    document.execCommand('copy'); ta.remove();
-  }
+  await copyText(text);
   const old = btn.textContent;
   btn.textContent = 'Copied!';
   btn.classList.add('copied');
   setTimeout(() => { btn.textContent = old; btn.classList.remove('copied'); }, 1500);
 }
 
-// ---- share link (public link to this board) ----
-// The tracker owns the tunnel, so this is only a view onto /share: create,
-// copy, close. A viewer who is reading the board THROUGH the link gets
-// local=false and no controls — they must not be able to close your link.
+// ---- share link (public link to this board, auto-copy Req 6) ----
 let sharePoll = null;
+let pendingShareAutoCopy = false;
+let lastAutoCopiedUrl = null;
 function toggleShare() {
   const p = document.getElementById('share');
   const b = document.getElementById('share-backdrop');
@@ -427,13 +1196,14 @@ function toggleShare() {
   b.classList.toggle('open', show);
   if (show) {
     refreshShare();
-    sharePoll = setInterval(refreshShare, 3000);   // catch the url appearing
+    sharePoll = setInterval(refreshShare, 1200);
   } else if (sharePoll) {
     clearInterval(sharePoll);
     sharePoll = null;
+    pendingShareAutoCopy = false;
   }
 }
-function renderShare(j) {
+async function renderShare(j) {
   const st = document.getElementById('sharestatus');
   const wrap = document.getElementById('shareurlwrap');
   const bc = document.getElementById('sharecreate');
@@ -448,23 +1218,37 @@ function renderShare(j) {
     return;
   }
   st.style.color = j.error ? 'var(--red)' : '';
-  st.textContent = j.error ? j.error
-    : (!j.active ? 'Not sharing.'
-       : (j.url ? 'Link is live. Closing the tracker closes the link too.'
-                : 'Starting… the link can take a minute or two to become reachable.'));
   bc.style.display = j.active ? 'none' : '';
   bcopy.style.display = (j.active && j.url) ? '' : 'none';
   bclose.style.display = j.active ? '' : 'none';
   if (j.active && j.url) {
     document.getElementById('shareurl').value = j.url;
     wrap.style.display = '';
+    if (pendingShareAutoCopy && j.url !== lastAutoCopiedUrl) {
+      pendingShareAutoCopy = false;
+      lastAutoCopiedUrl = j.url;
+      const copied = await copyText(j.url);
+      if (copied) {
+        st.style.color = 'var(--green)';
+        st.textContent = 'Link is live & automatically copied to clipboard! Closing the tracker closes the link too.';
+        bcopy.textContent = 'Copied ✓';
+        bcopy.classList.add('copied');
+        setTimeout(() => { bcopy.textContent = 'Copy link'; bcopy.classList.remove('copied'); }, 2500);
+        return;
+      }
+    }
+    st.textContent = j.error ? j.error : 'Link is live. Closing the tracker closes the link too.';
   } else {
     wrap.style.display = 'none';
+    if (!j.active) lastAutoCopiedUrl = null;
+    st.textContent = j.error ? j.error
+      : (!j.active ? 'Not sharing.'
+         : 'Starting… generating link (will auto-copy to clipboard as soon as ready).');
   }
 }
 async function refreshShare() {
   try {
-    renderShare(await (await fetch('/share')).json());
+    await renderShare(await (await fetch('/share')).json());
   } catch (e) {
     const st = document.getElementById('sharestatus');
     st.style.color = 'var(--red)';
@@ -476,38 +1260,39 @@ async function shareAction(path) {
   st.style.color = '';
   st.textContent = 'working…';
   try {
-    renderShare(await (await fetch(path, {method: 'POST'})).json());
+    await renderShare(await (await fetch(path, {method: 'POST'})).json());
   } catch (e) {
     st.style.color = 'var(--red)';
     st.textContent = 'failed: ' + e;
   }
 }
-function createShare() { shareAction('/share/start'); }
-function closeShare()  { shareAction('/share/stop'); }
+function createShare() {
+  pendingShareAutoCopy = true;
+  shareAction('/share/start');
+}
+function closeShare()  {
+  pendingShareAutoCopy = false;
+  lastAutoCopiedUrl = null;
+  shareAction('/share/stop');
+}
 async function copyShare() {
   const btn = document.getElementById('sharecopy');
   const val = document.getElementById('shareurl').value;
-  try {
-    await navigator.clipboard.writeText(val);
-  } catch (e) {
-    const i = document.getElementById('shareurl');
-    i.removeAttribute('readonly'); i.select(); document.execCommand('copy');
-    i.setAttribute('readonly', 'readonly');
-  }
+  await copyText(val);
   const old = btn.textContent;
   btn.textContent = 'Copied!';
-  setTimeout(() => { btn.textContent = old; }, 1500);
+  btn.classList.add('copied');
+  setTimeout(() => { btn.textContent = old; btn.classList.remove('copied'); }, 1500);
 }
+
 async function poll() {
   try {
     const r = await fetch('state.json?v=' + Date.now());
     render(await r.json());
   } catch(e) { document.getElementById('conn').textContent = 'tracker offline'; }
 }
-// ---- browser toast notifications (for read-only/remote viewers) ----
-// Click the bell once: the browser asks permission; after that this tab
-// shows a native notification for every new urgent alert, same text as
-// the Windows toasts. Works over the share link too.
+
+// ---- browser toast notifications ----
 let notifyOn = false;
 let lastAlertKeys = '';
 function alertKey(a) { return a.type + '|' + a.driver + '|' + (a.call_id || ''); }
@@ -520,7 +1305,7 @@ function notifyLoop(s) {
   lastAlertKeys = keys;
   fresh.forEach(a => {
     try {
-      const n = new Notification((a.type==='CUSTOM' ? (a.custom_name||'CUSTOM') : a.type) + ' - ' + a.driver,
+      const n = new Notification((a.type === 'CUSTOM' ? (a.custom_name || 'CUSTOM') : a.type) + ' - ' + a.driver,
                                  { body: (a.detail || '') + ' (call ' + (a.call_id || '?') + ')',
                                    tag: a.type + a.driver + a.call_id });
       setTimeout(() => n.close(), 15000);
@@ -559,7 +1344,6 @@ const ALERT_TYPES = [
   ['ETA_EXPIRED',      'ETA exceeded', 'posted ETA passed and still >6.7 km out'],
   ['MEMBER_WAITING',   'Member waiting', 'member spotted >60 min'],
 ];
-// editable overrides for builtin thresholds (settings.json "builtin_overrides")
 const BUILTIN_FIELDS = {
   DISPATCH_OVERDUE: [['dispatch_min','Dispatched for (min)']],
   STANDING_STILL:   [['wait_min','In current status for (min)']],
@@ -569,6 +1353,7 @@ const BUILTIN_FIELDS = {
 };
 let mutedTypes = [], mutedDrivers = [], rules = [], disabledBuiltins = [];
 let builtinOverrides = {}, editingId = null, numExt = true, kmiShow = false, closeReroute = false;
+let groupByTerritory = false, googleMapsApiKey = '';
 
 const RULE_FIELDS = [
   ['status',        'Status'],
@@ -596,30 +1381,31 @@ function buildSettingsPanel() {
   document.getElementById('numext').checked = numExt;
   document.getElementById('kmishow').checked = kmiShow;
   document.getElementById('closereroute').checked = closeReroute;
+  document.getElementById('groupterr').checked = groupByTerritory;
+  const gkinp = document.getElementById('gmapskey');
+  if (gkinp && !isSharedView) gkinp.value = googleMapsApiKey || '';
   renderAList();
   applyKmiButtons();
   renderRuleForm();
-  const sel = document.getElementById('drvsellist');
-  const names = (lastRows || []).map(r => (r.driver||'').split('(')[0].trim()).filter(Boolean);
-  const opts = [...new Set(names)].sort().map(n => '<option>' + n + '</option>').join('');
-  sel.innerHTML = opts || '<option>—</option>';
-  renderMutedChips();
 }
-function renderMutedChips() {
-  document.getElementById('mutedlist').innerHTML = mutedDrivers.map(d =>
-    '<span class="mutedchip" title="click to unmute" onclick="unmuteDriver(\'' + d.replace(/'/g, "\\'") + '\')">✕ ' + d + '</span>').join('');
-}
-async function pushSettings() {
+async function pushSettings(includeKey) {
   document.getElementById('setstatus').textContent = 'saving...';
   try {
+    const payload = {
+      muted_types: mutedTypes,
+      muted_drivers: mutedDrivers,
+      rules: rules,
+      disabled_builtins: disabledBuiltins,
+      builtin_overrides: builtinOverrides,
+      numeric_names_external: numExt,
+      kmi_show: kmiShow,
+      close_reroute_popups: closeReroute,
+      group_by_territory: groupByTerritory,
+    };
+    if (includeKey && !isSharedView) payload.google_maps_api_key = googleMapsApiKey;
     const r = await fetch('/settings', { method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ muted_types: mutedTypes, muted_drivers: mutedDrivers,
-                             rules: rules, disabled_builtins: disabledBuiltins,
-                             builtin_overrides: builtinOverrides,
-                             numeric_names_external: numExt,
-                             kmi_show: kmiShow,
-                             close_reroute_popups: closeReroute }) });
+      body: JSON.stringify(payload) });
     const j = await r.json();
     document.getElementById('setstatus').textContent = j.ok ? 'saved ✓ (applies within ~25 s)' : 'save FAILED: ' + j.err;
   } catch(e) {
@@ -627,17 +1413,23 @@ async function pushSettings() {
   }
 }
 function setNumExt(v) { numExt = v; pushSettings(); }
+function setGroupTerr(v) { groupByTerritory = v; pushSettings(); poll(); }
+function saveGmapsKey() {
+  const el = document.getElementById('gmapskey');
+  googleMapsApiKey = el ? el.value.trim() : '';
+  pushSettings(true);
+}
 function hideKmi() {
-  document.getElementById('kmimodal').style.display = 'none';
-  document.getElementById('kmibackdrop').style.display = 'none';
+  document.getElementById('kmimodal').classList.remove('open');
+  document.getElementById('kmibackdrop').classList.remove('open');
 }
 async function showKmi(btn, rd) {
   document.getElementById('kmititle').textContent =
     'KMI / 2nd KMI — ' + rd.d + ' (call ' + rd.c + ')';
   const body = document.getElementById('kmibody');
   body.innerHTML = '<span style="color:var(--muted)">loading feed...</span>';
-  document.getElementById('kmimodal').style.display = '';
-  document.getElementById('kmibackdrop').style.display = '';
+  document.getElementById('kmimodal').classList.add('open');
+  document.getElementById('kmibackdrop').classList.add('open');
   try {
     const r = await fetch('/kmi?sa_id=' + encodeURIComponent(rd.sa));
     const j = await r.json();
@@ -656,7 +1448,7 @@ async function showKmi(btn, rd) {
 function setKmiShow(v) { kmiShow = v; pushSettings(); applyKmiButtons(); }
 function setCloseReroute(v) { closeReroute = v; pushSettings(); }
 function applyKmiButtons() {
-  document.querySelectorAll('#rows .kmibtn').forEach(b => b.style.display = kmiShow ? '' : 'none');
+  document.querySelectorAll('.kmibtn').forEach(b => b.style.display = kmiShow ? '' : 'none');
 }
 function setBuiltinEnabled(t, on) {
   if (on) disabledBuiltins = disabledBuiltins.filter(x => x !== t);
@@ -664,11 +1456,11 @@ function setBuiltinEnabled(t, on) {
   pushSettings();
 }
 function ruleSummary(r) {
-  return (r.conds||[]).map(c => {
-    const f = (RULE_FIELDS.find(x => x[0]===c.field)||[c.field,c.field])[1];
-    const o = (RULE_OPS.find(x => x[0]===c.op)||[c.op,c.op])[1];
+  return (r.conds || []).map(c => {
+    const f = (RULE_FIELDS.find(x => x[0] === c.field) || [c.field, c.field])[1];
+    const o = (RULE_OPS.find(x => x[0] === c.op) || [c.op, c.op])[1];
     return f + ' ' + o + ' ' + c.value;
-  }).join(' AND ' + (r.match==='any' ? ' OR ' : ' '));
+  }).join(' AND ' + (r.match === 'any' ? ' OR ' : ' '));
 }
 function renderAList() {
   const box = document.getElementById('alist');
@@ -679,14 +1471,14 @@ function renderAList() {
     for (const [k, v] of Object.entries(ov)) parts.push(k.replace('_min','') + '>=' + v);
     const mod = parts.length ? ' <span class="abadge">modified: ' + parts.join(', ') + '</span>' : '';
     return '<div class="arow">' +
-      '<input type="checkbox" ' + (off?'':'checked') + ' onchange="setBuiltinEnabled(\'' + t + '\', this.checked)">' +
+      '<input type="checkbox" ' + (off ? '' : 'checked') + ' onchange="setBuiltinEnabled(\'' + t + '\', this.checked)">' +
       '<span class="aname">' + name + '</span><span class="abadge">default</span>' + mod +
       '<span class="adef">' + desc + '</span>' +
       '<button class="abtn" onclick="editBuiltin(\'' + t + '\')">Modify</button></div>';
   }).join('');
   const cs = rules.map(r =>
     '<div class="arow">' +
-    '<input type="checkbox" ' + (r.enabled===false?'':'checked') + ' onchange="setRuleEnabled(\'' + r.id + '\', this.checked)">' +
+    '<input type="checkbox" ' + (r.enabled === false ? '' : 'checked') + ' onchange="setRuleEnabled(\'' + r.id + '\', this.checked)">' +
     '<span class="aname">' + esc(r.name) + '</span>' +
     '<span class="adef">' + esc(ruleSummary(r)) + '</span>' +
     '<button class="abtn" onclick="editRule(\'' + r.id + '\')">Modify</button>' +
@@ -697,18 +1489,18 @@ function editBuiltin(t) {
   const fields = BUILTIN_FIELDS[t] || [];
   const f = document.getElementById('ruleform');
   f.style.display = '';
-  f.innerHTML = '<div><b>Modify ' + ALERT_TYPES.find(x=>x[0]===t)[1] + '</b></div>' +
-    fields.map(([fld, label], i) =>
+  f.innerHTML = '<div><b>Modify ' + ALERT_TYPES.find(x => x[0] === t)[1] + '</b></div>' +
+    fields.map(([fld, label]) =>
       '<div style="margin-top:6px">' + label + ' \u2265 ' +
-      '<input id="bo_' + fld + '" style="width:80px" value="' +
-      ((builtinOverrides[t]||{})[fld] != null ? builtinOverrides[t][fld] : '') + '" placeholder="default"></div>').join('') +
+      '<input id="bo_' + fld + '" type="text" style="width:80px" value="' +
+      ((builtinOverrides[t] || {})[fld] != null ? builtinOverrides[t][fld] : '') + '" placeholder="default"></div>').join('') +
     '<div style="margin-top:8px">' +
     '<button class="abtn" onclick="saveBuiltin(\'' + t + '\')">Save</button> ' +
     '<button class="abtn" onclick="closeForm()">Cancel</button></div>';
 }
 function saveBuiltin(t) {
   builtinOverrides[t] = builtinOverrides[t] || {};
-  (BUILTIN_FIELDS[t]||[]).forEach(([fld]) => {
+  (BUILTIN_FIELDS[t] || []).forEach(([fld]) => {
     const el = document.getElementById('bo_' + fld);
     const v = parseFloat(el.value);
     if (isNaN(v)) delete builtinOverrides[t][fld];
@@ -728,7 +1520,6 @@ function closeForm() {
   document.getElementById('ruleform').style.display = 'none';
   formConds = []; editingId = null;
 }
-function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function setRuleEnabled(id, on) {
   const r = rules.find(x => x.id === id); if (!r) return;
   r.enabled = on; pushSettings();
@@ -736,7 +1527,6 @@ function setRuleEnabled(id, on) {
 function delRule(id) {
   rules = rules.filter(x => x.id !== id); pushSettings(); renderAList();
 }
-// ---- rule form ----
 let formConds = [];
 function toggleRuleForm() {
   const f = document.getElementById('ruleform');
@@ -751,35 +1541,34 @@ function renderRuleForm(pname, plevel, pmatch) {
   const f = document.getElementById('ruleform');
   if (f.style.display === 'none') return;
   f.innerHTML =
-    '<div><input id="rname" placeholder="Alert name (e.g. ER too long)" style="width:240px" value="' + esc(pname||'') + '"> ' +
-    '<select id="rlevel"><option value="urgent"' + (plevel==='urgent'?' selected':'') + '>urgent (toast)</option>' +
-    '<option value="minor"' + (plevel==='minor'?' selected':'') + '>minor</option></select>' +
-    ' <label class="sethint"><input type="checkbox" id="ranym"' + (pmatch==='any'?' checked':'') + '> match ANY condition (default: all)</label></div>' +
+    '<div><input id="rname" type="text" placeholder="Alert name (e.g. ER too long)" style="width:240px" value="' + esc(pname || '') + '"> ' +
+    '<select id="rlevel"><option value="urgent"' + (plevel === 'urgent' ? ' selected' : '') + '>urgent (toast)</option>' +
+    '<option value="minor"' + (plevel === 'minor' ? ' selected' : '') + '>minor</option></select>' +
+    ' <label class="sethint"><input type="checkbox" id="ranym"' + (pmatch === 'any' ? ' checked' : '') + '> match ANY condition (default: all)</label></div>' +
     formConds.map((c, i) => {
       const isBool = c.field === 'eta_exists';
       const valCell = isBool
-        ? sel('rval'+i, [['true','yes'],['false','no']], String(c.value)==='false'?'false':'true')
-        : '<input id="rval'+i+'" value="' + esc(c.value) + '" placeholder="value" style="width:110px">';
+        ? sel('rval'+i, [['true','yes'],['false','no']], String(c.value) === 'false' ? 'false' : 'true')
+        : '<input id="rval'+i+'" type="text" value="' + esc(c.value) + '" placeholder="value" style="width:110px">';
       return '<div style="margin-top:4px">' +
       sel('rfield'+i, RULE_FIELDS, c.field, 'fieldChanged(' + i + ')') + ' ' +
       sel('rop'+i, RULE_OPS, c.op) + ' ' +
       valCell + ' ' +
-      (formConds.length>1 ? '<span class="mutedchip" onclick="delCond('+i+')">✕</span>' : '') +
+      (formConds.length > 1 ? '<span class="mutedchip" onclick="delCond('+i+')">✕</span>' : '') +
       '</div>';
     }).join('') +
     '<div style="margin-top:6px">' +
     '<button class="repbtn" onclick="addCond()">＋ condition</button> ' +
     '<button class="repbtn copied" onclick="saveRule()">Save alert</button></div>';
-  // restore typed values across re-render
-  formConds.forEach((c,i) => { const el = document.getElementById('rval'+i); if (el && c.value!=='' ) el.value = c.value; });
+  formConds.forEach((c, i) => { const el = document.getElementById('rval'+i); if (el && c.value !== '') el.value = c.value; });
 }
 function sel(id, pairs, cur, onchange) {
   return '<select id="' + id + '" onchange="' + (onchange || 'syncForm()') + '">' +
-    pairs.map(([v,l]) => '<option value="'+v+'"'+(v===cur?' selected':'')+'>'+l+'</option>').join('') +
+    pairs.map(([v, l]) => '<option value="'+v+'"'+(v === cur ? ' selected' : '')+'>'+l+'</option>').join('') +
     '</select>';
 }
 function syncForm() {
-  formConds.forEach((c,i) => {
+  formConds.forEach((c, i) => {
     c.field = document.getElementById('rfield'+i).value;
     c.op = document.getElementById('rop'+i).value;
     const el = document.getElementById('rval'+i);
@@ -788,7 +1577,7 @@ function syncForm() {
 }
 function fieldChanged(i) { syncForm(); renderRuleForm(); }
 function addCond() { syncForm(); formConds.push({field:'wait_min', op:'gte', value:''}); renderRuleForm(); }
-function delCond(i) { syncForm(); formConds.splice(i,1); renderRuleForm(); }
+function delCond(i) { syncForm(); formConds.splice(i, 1); renderRuleForm(); }
 function saveRule() {
   syncForm();
   const name = document.getElementById('rname').value.trim();
@@ -806,18 +1595,9 @@ function saveRule() {
   closeForm();
   pushSettings(); renderAList();
 }
-function muteDriver() {
-  const n = document.getElementById('drvsellist').value;
-  if (n && n !== '—' && !mutedDrivers.includes(n)) { mutedDrivers.push(n); pushSettings(); renderMutedChips(); }
-}
-function unmuteDriver(d) {
-  mutedDrivers = mutedDrivers.filter(x => x !== d);
-  pushSettings(); renderMutedChips();
-}
+
 let lastRows = [];
-poll(); setInterval(poll, 5000);
-// pull current mute prefs so the panel reflects tracker state on open
-fetch('/settings').then(r => r.json()).then(j => {
+function syncSettingsFromServer(j) {
   mutedTypes = j.muted_types || [];
   mutedDrivers = j.muted_drivers || [];
   rules = j.rules || [];
@@ -826,14 +1606,15 @@ fetch('/settings').then(r => r.json()).then(j => {
   numExt = j.numeric_names_external !== false;
   kmiShow = !!j.kmi_show;
   closeReroute = !!j.close_reroute_popups;
+  groupByTerritory = !!j.group_by_territory;
+  if (typeof j.google_maps_api_key === 'string') googleMapsApiKey = j.google_maps_api_key;
   applyKmiButtons();
-}).catch(()=>{});
-setInterval(() => { fetch('/settings').then(r=>r.json()).then(j => {
-  mutedTypes = j.muted_types || []; mutedDrivers = j.muted_drivers || [];
-  rules = j.rules || []; disabledBuiltins = j.disabled_builtins || [];
-  builtinOverrides = j.builtin_overrides || {};
-  kmiShow = !!j.kmi_show; closeReroute = !!j.close_reroute_popups; applyKmiButtons();
-}).catch(()=>{}); }, 15000);
+}
+poll(); setInterval(poll, 5000);
+fetch('/settings').then(r => r.json()).then(j => { syncSettingsFromServer(j); poll(); }).catch(() => {});
+setInterval(() => {
+  fetch('/settings').then(r => r.json()).then(syncSettingsFromServer).catch(() => {});
+}, 15000);
 </script>
 </body>
 </html>

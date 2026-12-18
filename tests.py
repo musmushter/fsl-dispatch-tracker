@@ -16,6 +16,12 @@ spec.loader.exec_module(m)
 # notification centre with fixture alerts (D22/D21b/P3, call 555xxx). Stub the
 # notifier out: tests assert on alert OBJECTS, never on the toast itself.
 _real_fire_toast = m.fire_toast          # kept intact for the T43 sound cases
+_real_state_methods = {
+    k: getattr(m.State, k) for k in (
+        'first_service', 'busy_on_rap', 'driver_name', 'is_external',
+        'future_day', 'cleared', '_mate_of'
+    )
+}
 m.fire_toast = lambda *a, **k: None
 
 CH = ZoneInfo("America/Chicago")
@@ -1591,6 +1597,233 @@ check("T48g the click JS targets the gantt iframe with its own MouseEvent",
       ".dhx_cal_prev_button" in m.console_day_click_js(".dhx_cal_prev_button", 1)
       and "contentWindow.MouseEvent" in m.console_day_click_js(".dhx_cal_prev_button", 1)
       and "dhx_cal_date" in m.CONSOLE_DAY_FRAME_JS)
+
+# Restore genuine State methods before T49+ (earlier tests T24..T38 monkeypatched them)
+for _mk_name, _mk_fn in _real_state_methods.items():
+    setattr(m.State, _mk_name, _mk_fn)
+m.now_ms = lambda: int(time.time() * 1000)
+
+# ---- T49: Manual ETA edit (set_manual_eta) ----
+_st49 = m.State()
+_st49.ml = m.DriverEtaML(None)
+_st49.etas = {}
+_st49.ingest_service(mk('En Route', 8, '08pT49', 'D49', call='490001'))
+_r49 = m.set_manual_eta(_st49, '08pT49', minutes=25)
+check("T49a manual ETA sets single remaining minutes",
+      _r49.get("ok") is True and _st49.etas['08pT49']['source'] == 'manual'
+      and 24 <= (_st49.etas['08pT49']['high'] - _st49.etas['08pT49']['posted']) / 60000 <= 26)
+_row49 = [r for r in _st49.snapshot()['rows'] if r['sa_id'] == '08pT49'][0]
+check("T49b manual ETA flows into snapshot row",
+      _row49['eta'] is not None and _row49['eta_source'] == 'manual' and not _row49['eta_stale'],
+      f"-> eta={_row49['eta']} src={_row49['eta_source']}")
+_r49r = m.set_manual_eta(_st49, '08pT49', minutes=15, min_hi=25)
+check("T49c manual ETA supports min-max range",
+      _r49r.get("ok") is True
+      and 9 <= (_st49.etas['08pT49']['high'] - _st49.etas['08pT49']['low']) / 60000 <= 11)
+_r49bad = m.set_manual_eta(_st49, '08pT49', minutes=-5)
+check("T49d manual ETA rejects negative minutes", _r49bad.get("ok") is False)
+_r49clr = m.set_manual_eta(_st49, '08pT49', clear=True)
+check("T49e manual ETA clear removes ETA", _r49clr.get("ok") is True and '08pT49' not in _st49.etas)
+
+# ---- T50: Dual Maps ETA (Google Maps + Dispatch Maps) ----
+_me_loc = m.estimate_maps_eta_local(29.6741, -95.2687, 29.674117, -95.268745)
+check("T50a at-location Maps ETA is 0 for both engines",
+      _me_loc['google_min'] == 0.0 and _me_loc['dispatch_min'] == 0.0)
+_me_far = m.estimate_maps_eta_local(29.7604, -95.3698, 29.674117, -95.268745)
+check("T50b non-zero distance computes both Google & Dispatch Maps ETA",
+      _me_far['google_min'] > 0 and _me_far['dispatch_min'] > 0
+      and _me_far['google_min'] >= _me_far['dispatch_min'],
+      f"-> G={_me_far['google_min']}m D={_me_far['dispatch_min']}m")
+_orig_osrm, _orig_gm = m.fetch_osrm_eta, m.fetch_google_maps_eta
+try:
+    m.fetch_osrm_eta = lambda *a, **k: (14.5, 11.2)
+    m.fetch_google_maps_eta = lambda *a, **k: (21.0, 11.4)
+    _me_live = m.compute_live_maps_eta(29.7604, -95.3698, 29.674117, -95.268745, api_key="TESTKEY")
+    check("T50c live compute merges Google API + Dispatch OSRM",
+          _me_live['google_min'] == 21.0 and _me_live['google_source'] == 'google_api'
+          and _me_live['dispatch_min'] == 14.5 and _me_live['dispatch_source'] == 'dispatch_osrm'
+          and _me_live['maps_eta_min'] == 21.0,
+          f"-> {_me_live}")
+finally:
+    m.fetch_osrm_eta, m.fetch_google_maps_eta = _orig_osrm, _orig_gm
+
+# ---- T51: ETA Risk (>10 min diff between given ETA and Maps ETA) ----
+_st51 = m.State()
+_st51.ml = m.DriverEtaML(None)
+_st51.etas = {}
+_now51 = m.now_ms()
+_st51.ingest_service(mk('En Route', 5, '08pT51', 'D51', call='510001', svc_lat=29.6741, svc_lng=-95.2687))
+_st51.drivers['0HD51'] = {
+    'name': 'D51',
+    'pos': {'lat': 29.85, 'lng': -95.45, 't': _now51 - 30000},
+    'history': [{'lat': 29.84 + i * 0.003, 'lng': -95.44, 't': _now51 - (10 - i) * 60000} for i in range(4)],
+}
+_st51.maps_eta_cache['08pT51'] = {
+    'google_min': 30.0, 'dispatch_min': 24.0, 'maps_eta_min': 30.0,
+    'road_km': 22.0, 'google_source': 'google_api', 'dispatch_source': 'dispatch_osrm',
+    'dlat': 29.85, 'dlng': -95.45, 'slat': 29.6741, 'slng': -95.2687,
+    'ts': _now51, 'live': True,
+}
+# Given ETA has 12 min remaining vs 30 min Maps ETA -> +18m diff (>10m) -> ETA RISK!
+_st51.etas['08pT51'] = {'low': _now51 + 12*60000, 'high': _now51 + 12*60000, 'posted': _now51, 'text': 'ETA 12 MIN'}
+_r51a = [r for r in _st51.snapshot()['rows'] if r['sa_id'] == '08pT51'][0]
+check("T51a Maps ETA > given ETA by >10m -> eta_risk True",
+      _r51a['eta_risk'] is True and _r51a['eta_risk_diff_min'] >= 17,
+      f"-> risk={_r51a['eta_risk']} diff={_r51a['eta_risk_diff_min']}")
+# Given ETA has 24 min remaining vs 30 min Maps ETA -> +6m diff (<=10m) -> NO risk
+_st51.etas['08pT51'] = {'low': _now51 + 24*60000, 'high': _now51 + 24*60000, 'posted': _now51, 'text': 'ETA 24 MIN'}
+_r51b = [r for r in _st51.snapshot()['rows'] if r['sa_id'] == '08pT51'][0]
+check("T51b diff <= 10m -> eta_risk False", _r51b['eta_risk'] is False)
+# Given ETA already passed -> eta_passed True, eta_risk False
+_st51.etas['08pT51'] = {'low': _now51 - 5*60000, 'high': _now51 - 3*60000, 'posted': _now51 - 3*60000, 'text': 'ETA 1 MIN'}
+_r51c = [r for r in _st51.snapshot()['rows'] if r['sa_id'] == '08pT51'][0]
+check("T51c passed ETA -> eta_passed True & eta_risk False",
+      _r51c['eta_passed'] is True and _r51c['eta_risk'] is False)
+
+# ---- T52: 8-tier Priority Ordering ----
+_st52 = m.State()
+_st52.ml = m.DriverEtaML(None)
+_st52.etas = {}
+_now52 = m.now_ms()
+def _add_drv(sid, name, status, lmd_min, lat, lng, still=False, call='520000'):
+    _st52.ingest_service(mk(status, lmd_min, sid, name, call=call, svc_lat=29.6741, svc_lng=-95.2687))
+    if still:
+        h = [{'lat': lat + 0.00001*(i % 2), 'lng': lng, 't': _now52 - i*60000} for i in range(13)]
+    else:
+        h = [{'lat': lat + 0.002*i, 'lng': lng, 't': _now52 - i*60000} for i in range(13)]
+    _st52.drivers['0H' + name] = {'name': name, 'pos': h[0], 'history': h}
+
+# Insert in reverse/scrambled order to prove sorting really orders all 8 tiers!
+_add_drv('S7', 'T7_OnLoc',      'On Location', 15, 29.6741, -95.2687, still=True,  call='520007')
+_add_drv('S6', 'T6_EnRouteOk',  'En Route',     5, 29.7000, -95.2900, still=False, call='520006')
+_add_drv('S5', 'T5_DispNorm',   'Dispatched',   4, 29.7000, -95.2900, still=False, call='520005')
+_add_drv('S4', 'T4_DispStill',  'Dispatched',   4, 29.7000, -95.2900, still=True,  call='520004')
+_add_drv('S3', 'T3_ErRisk',     'En Route',     6, 29.8500, -95.4500, still=False, call='520003')
+_add_drv('S2b','T2b_ErCalcLate','En Route',    25, 29.7500, -95.3500, still=False, call='520022')
+_add_drv('S2', 'T2_ErEtaLate',  'En Route',    20, 29.7500, -95.3500, still=False, call='520002')
+_add_drv('S1', 'T1_ErStill',    'En Route',    18, 29.7500, -95.3500, still=True,  call='520001')
+_add_drv('S0', 'T0_DispLate',   'Dispatched',  14, 29.7000, -95.2900, still=False, call='520000')
+
+# Configure ETA risk for S3 (Maps ETA 32m vs given ETA 10m left)
+_st52.maps_eta_cache['S3'] = {
+    'google_min': 32.0, 'dispatch_min': 26.0, 'maps_eta_min': 32.0, 'road_km': 25.0,
+    'google_source': 'google_api', 'dispatch_source': 'dispatch_osrm',
+    'dlat': 29.85, 'dlng': -95.45, 'slat': 29.6741, 'slng': -95.2687, 'ts': _now52, 'live': True,
+}
+_st52.etas['S3'] = {'low': _now52 + 10*60000, 'high': _now52 + 10*60000, 'posted': _now52, 'text': 'ETA 10 MIN'}
+# Configure given ETA passed for S2
+_st52.etas['S2'] = {'low': _now52 - 8*60000, 'high': _now52 - 5*60000, 'posted': _now52 - 15*60000, 'text': 'ETA 10 MIN'}
+# Configure calculated start Maps ETA passed for S2b (started 25m ago with 15m start ETA -> 10m overdue)
+_st52.ml.enroute_starts['S2b'] = {
+    'sa_id': 'S2b', 'call_id': '520022', 'driver_id': '0HT2b_ErCalcLate',
+    'started_at': _now52 - 25*60000, 'initial_maps_eta_min': 15.0,
+    'expected_arrival_ms': _now52 - 10*60000, 'completed': False,
+}
+# Ensure S6 has future start ETA so it stays normal En Route (tier 6)
+_st52.ml.enroute_starts['S6'] = {
+    'sa_id': 'S6', 'call_id': '520006', 'driver_id': '0HT6_EnRouteOk',
+    'started_at': _now52 - 5*60000, 'initial_maps_eta_min': 25.0,
+    'expected_arrival_ms': _now52 + 20*60000, 'completed': False,
+}
+
+_rows52 = _st52.snapshot()['rows']
+_order52 = [r['driver'] for r in _rows52]
+_tiers52 = [r['priority_tier'] for r in _rows52]
+check("T52a priority tiers strictly non-decreasing (0..7)",
+      _tiers52 == sorted(_tiers52) and set(_tiers52) == {0, 1, 2, 3, 4, 5, 6, 7},
+      f"-> tiers={_tiers52}")
+check("T52b exact 8-tier order matches specification (both given & calculated ETA in tier 2)",
+      _order52 == ['T0_DispLate', 'T1_ErStill', 'T2b_ErCalcLate', 'T2_ErEtaLate',
+                   'T3_ErRisk', 'T4_DispStill', 'T5_DispNorm', 'T6_EnRouteOk', 'T7_OnLoc'],
+      f"-> {_order52}")
+
+# ---- T53: Online ML (En Route start Maps ETA -> Arrival comparison -> Late flags) ----
+_ml_path = os.path.join(_TMP, f"t53_ml_{int(time.time()*1000)}.json")
+try:
+    _ml53 = m.DriverEtaML(_ml_path)
+    _t0_53 = _now52 - 120*60000
+    _pos53 = {'lat': 29.76, 'lng': -95.37, 't': _t0_53}
+    _svc53a = {'sa_id': 'SA53_1', 'call_id': '530001', 'resource_id': '0HML1',
+               'resource_name': 'Slow Driver', 'lat': 29.674, 'lng': -95.268}
+    _me53 = {'maps_eta_min': 15.0, 'google_min': 15.0, 'dispatch_min': 12.0, 'live': True}
+    # Trip 1: initial Maps ETA = 15m, actual = 20m (+5m <= 10m) -> NOT late
+    _ml53.record_enroute_start('SA53_1', _svc53a, _pos53, _me53, _t0_53)
+    _res1 = _ml53.record_arrival('SA53_1', _t0_53 + 20*60000)
+    check("T53a delay <= 10m not flagged late",
+          _res1 is not None and _res1['late'] is False and _res1['late_count'] == 0)
+    # Trip 2: initial Maps ETA = 15m, actual = 28m (+13m > 10m) -> LATE x1!
+    _svc53b = dict(_svc53a, sa_id='SA53_2', call_id='530002')
+    _ml53.record_enroute_start('SA53_2', _svc53b, _pos53, _me53, _t0_53 + 30*60000)
+    _res2 = _ml53.record_arrival('SA53_2', _t0_53 + 58*60000)
+    check("T53b delay > 10m flagged late once (LATE x1)",
+          _res2 is not None and _res2['late'] is True and _res2['late_count'] == 1)
+    # Trip 3: initial Maps ETA = 15m, actual = 31m (+16m > 10m) -> LATE x2!
+    _svc53c = dict(_svc53a, sa_id='SA53_3', call_id='530003')
+    _ml53.record_enroute_start('SA53_3', _svc53c, _pos53, _me53, _t0_53 + 65*60000)
+    _res3 = _ml53.record_arrival('SA53_3', _t0_53 + 96*60000)
+    check("T53c second late arrival increments count to 2 (LATE x2)",
+          _res3 is not None and _res3['late'] is True and _res3['late_count'] == 2)
+    # Learned prediction for habitual late driver should exceed raw 15m Maps ETA
+    _pred53 = _ml53.predict('0HML1', 15.0, 10.0, _now52)
+    check("T53d ML predicts higher travel time for habitually late driver",
+          _pred53 > 17.0, f"-> pred={_pred53}m vs raw=15.0m")
+    # Reload from disk preserves learned state
+    _ml53_reloaded = m.DriverEtaML(_ml_path)
+    _prof53 = _ml53_reloaded.driver_profile('0HML1')
+    check("T53e ML driver profile persists across restarts",
+          _prof53['late_count'] == 2 and _prof53['trips'] == 3 and _prof53['last_late_call'] == '530003',
+          f"-> {_prof53}")
+    # Snapshot integration: ML late_count & arrival_late_min appear on driver's row
+    _st53 = m.State()
+    _st53.ml = _ml53_reloaded
+    _st53.ingest_service(mk('On Location', 2, 'SA53_3', 'ML1', call='530003'))
+    _row53 = [r for r in _st53.snapshot()['rows'] if r['resource_id'] == '0HML1'][0]
+    check("T53f snapshot exposes ml_late_count and arrival_late_min",
+          _row53['ml_late_count'] == 2 and _row53['arrival_late_min'] == 16.0,
+          f"-> late_count={_row53['ml_late_count']} arrival_late={_row53['arrival_late_min']}")
+finally:
+    try:
+        os.remove(_ml_path)
+    except OSError:
+        pass
+
+# ---- T54: Member phone + Driver profile phones exposed for copy ----
+_st54 = m.State()
+_st54.ml = m.DriverEtaML(None)
+_sa54 = {'Id': '08pT54', 'AppointmentNumber': 'SA-54', 'D3_Call_ID__c': '540001',
+         'WorkType': 'Tow', 'Status': 'En Route', 'StatusCategory': 'En Route',
+         'WO_Call_Type__c': 'MEMBER', 'Phone_Number__c': '713-555-9876',
+         'Latitude': 29.674, 'Longitude': -95.268, 'LastModifiedDate': _now52 - 5*60000}
+_st54.ingest_service({'Resource': '0HD54', 'ResourceName': 'Jessica Miranda (3) **818 210 8302**713 478 8925',
+                      'Fields': {'s': 1, 'v': _sa54}})
+_row54 = [r for r in _st54.snapshot()['rows'] if r['sa_id'] == '08pT54'][0]
+check("T54a active row exposes member_phone and driver_phones",
+      _row54['member_phone'] == '713-555-9876'
+      and '(818) 210-8302' in _row54['driver_phones']
+      and '(713) 478-8925' in _row54['driver_phones'],
+      f"-> mbr={_row54['member_phone']} drv={_row54['driver_phones']}")
+_st54.services['08pT54']['status'] = 'Cleared'
+_st54.services['08pT54']['cleared_at'] = _now52 - 60000
+_cl54 = [c for c in _st54.cleared_log() if c['call_id'] == '540001'][0]
+check("T54b cleared log exposes both member phone and driver_phones",
+      _cl54['phone'] == '713-555-9876' and '(818) 210-8302' in _cl54['driver_phones'])
+
+# ---- T55: Dashboard HTML contains all new UI features ----
+_dash_html = open(os.path.join(_HERE, 'dashboard.html'), encoding='utf-8').read()
+check("T55a light/dark theme toggle + light theme CSS",
+      'id="themebtn"' in _dash_html and '[data-theme="light"]' in _dash_html)
+check("T55b ETA edit button and modal wired to POST /eta",
+      'id="etamodal"' in _dash_html and "fetch('/eta'" in _dash_html and 'etabtn' in _dash_html)
+check("T55c individualized call cards for shared + non-full-size views",
+      'id="drivercards"' in _dash_html and 'cards-mode' in _dash_html
+      and 'isNotFullWindow' in _dash_html and '@media (max-width: 1279px)' in _dash_html)
+check("T55d copiable phone chips for member & driver",
+      'phoneChipHtml' in _dash_html and 'member_phone' in _dash_html and 'driver_phones' in _dash_html)
+check("T55e share link auto-copy to clipboard",
+      'pendingShareAutoCopy' in _dash_html and 'automatically copied to clipboard' in _dash_html)
+check("T55f Maps ETA column + ETA risk yellow glow + ML late flags",
+      '<th>Maps ETA</th>' in _dash_html and 'eta-risk' in _dash_html
+      and 'etaRiskPulse' in _dash_html and 'LATE ×' in _dash_html)
 
 
 # Summary LAST: any check placed after this point runs UNCOUNTED and the

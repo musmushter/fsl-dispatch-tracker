@@ -262,8 +262,40 @@ SHARING: use the Share button in the dashboard header (next to Settings). Same
 on both platforms. It opens a small panel with Create link / Copy link / Close
 share:
 
-  - the TRACKER starts a Cloudflare quick tunnel and shows the public
-    trycloudflare.com link; Copy link puts it on your clipboard;
+  - the TRACKER starts a Cloudflare quick tunnel, shows the public
+    trycloudflare.com link, and automatically copies it to your clipboard as
+    soon as it is ready (Copy link re-copies it anytime);
+  - viewers opening the board over the share link always see individualized
+    call cards optimized for phones (the main tracker also switches to
+    individualized call cards at any window size smaller than full screen);
+
+MAPS ETA, ETA RISK, PRIORITY ORDER & ML LATENESS TRACKING
+  - Light / Dark theme toggle in the header (persisted in localStorage).
+  - Edit ETA button on every call row and card to set remaining minutes
+    (POST /eta, persisted in etas.json).
+  - Click-to-copy phone buttons for both member phone numbers and driver
+    profile phone numbers across active calls and callbacks.
+  - Maps ETA column calculates both Google Maps ETA (live Google Distance
+    Matrix when GOOGLE_MAPS_API_KEY / Settings key is configured, otherwise
+    OSRM road routing calibrated with Central-time urban traffic) and Dispatch
+    Maps ETA (OSRM street-level routing / FSL estimate), plus one-click Google
+    Maps directions.
+  - ETA Risk: when a non-stale ETA is given and Maps ETA exceeds the remaining
+    ETA by > 10 min, the call is flagged ETA RISK and glows yellow so you can
+    notify the member.
+  - Priority order (top to bottom):
+      1. Dispatched > 10 min
+      2. En Route standstill > 10 min
+      3. En Route passed given or calculated Maps ETA
+      4. En Route with ETA risk (> 10 min behind given ETA)
+      5. Dispatched < 10 min and not moving
+      6. Normal Dispatched
+      7. Normal En Route
+      8. Other statuses (On Location, Tow Loaded, In Tow, Scheduled, etc.)
+  - Online ML (ml*.json / GET /ml): snapshots the Maps ETA at the start of En
+    Route, compares actual arrival time on location against that initial Maps
+    ETA, flags > 10 min late arrivals in the Flags column (LATE x1, LATE x2...),
+    and learns driver-specific arrival bias over time.
   - cloudflared is a CHILD of the tracker process, so STOPPING THE TRACKER
     CLOSES THE LINK — a share link cannot outlive the tracker;
   - the link can take a minute or two to become reachable while its DNS record
